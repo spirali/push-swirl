@@ -90,6 +90,10 @@ class SessionStorage(private val context: Context) {
             .putString("notification_vibration_mode", settings.vibrationMode.name)
             .putFloat("notification_volume", settings.volumeLevel)
             .putFloat("notification_vibration_amplitude", settings.vibrationAmplitude)
+            .putBoolean("sound_switch_beeps_enabled", settings.switchBeepsEnabled)
+            .putBoolean("sound_phase_fanfare_enabled", settings.phaseFanfareEnabled)
+            .putBoolean("sound_session_end_enabled", settings.sessionEndEnabled)
+            .putBoolean("sound_last_phase_end_enabled", settings.lastPhaseEndEnabled)
             .putString("sound_uri_push", settings.pushSoundUri)
             .putString("sound_uri_swirl", settings.swirlSoundUri)
             .putString("sound_uri_phase_end", settings.phaseEndSoundUri)
@@ -110,6 +114,10 @@ class SessionStorage(private val context: Context) {
             vibrationMode = vibMode,
             volumeLevel = prefs.getFloat("notification_volume", 0.5f),
             vibrationAmplitude = prefs.getFloat("notification_vibration_amplitude", 1.0f),
+            switchBeepsEnabled = prefs.getBoolean("sound_switch_beeps_enabled", true),
+            phaseFanfareEnabled = prefs.getBoolean("sound_phase_fanfare_enabled", true),
+            sessionEndEnabled = prefs.getBoolean("sound_session_end_enabled", true),
+            lastPhaseEndEnabled = prefs.getBoolean("sound_last_phase_end_enabled", false),
             pushSoundUri = prefs.getString("sound_uri_push", null),
             swirlSoundUri = prefs.getString("sound_uri_swirl", null),
             phaseEndSoundUri = prefs.getString("sound_uri_phase_end", null),
