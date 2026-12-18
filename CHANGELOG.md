@@ -1,5 +1,9 @@
 # CHANGELOG
 
+## v1.19
+
+* Fixed: sound on/off settings were not saved and reset after restarting the app
+
 ## v1.18
 
 * Home: a "Set Day 0" hint appears when Day 0 is not set, opening the date picker directly
