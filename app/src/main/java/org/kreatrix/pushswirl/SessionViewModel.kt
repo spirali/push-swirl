@@ -8,7 +8,10 @@ import android.content.ServiceConnection
 import android.os.IBinder
 import android.os.SystemClock
 import androidx.compose.runtime.*
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.ViewModelStoreOwner
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.*
 import java.util.Locale
@@ -40,6 +43,16 @@ sealed class HistorySortField {
     object SessionLength : HistorySortField()
     /** TTD of the phase with size id [sizeId]; sessions without that phase sort last. */
     data class Ttd(val sizeId: String) : HistorySortField()
+}
+
+/**
+ * Process-wide home of [SessionViewModel]. The session clock runs in the ViewModel, so it must not
+ * be cleared when MainActivity finishes (swiped from recents, closed by the system while in the
+ * background): the foreground service keeps the process alive, and the session keeps timing,
+ * playing cues and updating its notification. A new MainActivity picks the same instance up.
+ */
+object SessionScope : ViewModelStoreOwner {
+    override val viewModelStore = ViewModelStore()
 }
 
 class SessionViewModel(application: Application) : AndroidViewModel(application) {
@@ -586,21 +599,30 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         sessionStartTime = System.currentTimeMillis()
         sessionId = UUID.randomUUID().toString()
 
-        // Start service
-        val intent = Intent(getApplication(), TimerService::class.java).apply {
+        startTimerService()
+
+        startTTDForCurrentPhase()
+        currentScreen = AppScreen.ActiveSession(sessionConfig)
+        saveSessionSnapshot()
+        refreshWidgetAndReminder()
+    }
+
+    /**
+     * Starts the foreground service and binds to it. startForegroundService (not startService)
+     * so the start is allowed even when it does not come from a visible screen; the service
+     * promotes itself with startForeground() straight away in onStartCommand.
+     */
+    private fun startTimerService() {
+        val app = getApplication<Application>()
+        val intent = Intent(app, TimerService::class.java).apply {
             putExtra("soundMode", notificationSettings.soundMode.name)
             putExtra("vibrationMode", notificationSettings.vibrationMode.name)
             putExtra("volumeLevel", notificationSettings.volumeLevel)
             putExtra("vibrationAmplitude", notificationSettings.vibrationAmplitude)
             putExtra("wakeLockEnabled", wakeLockEnabled)
         }
-        getApplication<Application>().startService(intent)
-        getApplication<Application>().bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
-
-        startTTDForCurrentPhase()
-        currentScreen = AppScreen.ActiveSession(sessionConfig)
-        saveSessionSnapshot()
-        refreshWidgetAndReminder()
+        ContextCompat.startForegroundService(app, intent)
+        app.bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
     }
 
     private fun startTTDForCurrentPhase() {
@@ -1201,15 +1223,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         activePhases = if (snapshot.activePhases != null) snapshot.activePhases
                        else sessionConfig.getActivePhases(customSizes.map { it.id })
 
-        val intent = Intent(getApplication(), TimerService::class.java).apply {
-            putExtra("soundMode", notificationSettings.soundMode.name)
-            putExtra("vibrationMode", notificationSettings.vibrationMode.name)
-            putExtra("volumeLevel", notificationSettings.volumeLevel)
-            putExtra("vibrationAmplitude", notificationSettings.vibrationAmplitude)
-            putExtra("wakeLockEnabled", wakeLockEnabled)
-        }
-        getApplication<Application>().startService(intent)
-        getApplication<Application>().bindService(intent, serviceConnection, Context.BIND_AUTO_CREATE)
+        startTimerService()
 
         currentScreen = AppScreen.ActiveSession(sessionConfig)
 

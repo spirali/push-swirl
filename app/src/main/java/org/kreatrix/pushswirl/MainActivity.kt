@@ -11,13 +11,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.window.core.layout.WindowSizeClass
 import kotlinx.coroutines.launch
@@ -30,7 +30,13 @@ val LocalIsInPip = staticCompositionLocalOf { false }
 
 class MainActivity : ComponentActivity() {
 
-    private val viewModel: SessionViewModel by viewModels()
+    // Held by SessionScope, not this Activity, so a running session outlives the Activity.
+    private val viewModel: SessionViewModel by lazy {
+        ViewModelProvider(
+            SessionScope,
+            ViewModelProvider.AndroidViewModelFactory.getInstance(application)
+        )[SessionViewModel::class.java]
+    }
     private var isInPip by mutableStateOf(false)
 
     private val requestPermissionLauncher = registerForActivityResult(
@@ -55,6 +61,12 @@ class MainActivity : ComponentActivity() {
         // evaluates its block in a read-only snapshot, and constructing the ViewModel writes
         // Compose state (pendingResume), which such a snapshot rejects.
         val session = viewModel
+
+        // The ViewModel outlives the Activity, so a freshly opened app would otherwise land on
+        // whatever screen it was closed on. Start at Home unless a session is running.
+        if (savedInstanceState == null && !session.isSessionActive) {
+            session.navigateTo(AppScreen.Home)
+        }
 
         // Android 12+ enters PiP by itself when leaving the app, but only if the params say so,
         // so keep them in step with whether there is a session worth keeping on screen.

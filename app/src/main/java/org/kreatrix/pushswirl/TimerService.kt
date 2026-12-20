@@ -29,6 +29,11 @@ class TimerService : Service() {
         const val ACTION_TOGGLE_PAUSE = "org.kreatrix.pushswirl.TOGGLE_PAUSE"
         const val ACTION_DEPTH_REACHED = "org.kreatrix.pushswirl.DEPTH_REACHED"
         const val ACTION_EARLY_EXIT = "org.kreatrix.pushswirl.EARLY_EXIT"
+        private const val INTERRUPTED_NOTIFICATION_ID = 2
+        /** The wake lock lapses this long after the session's last update... */
+        private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
+        /** ...and is renewed at most this often, as updates arrive several times a second. */
+        private const val WAKE_LOCK_RENEW_MS = 60 * 1000L
 
         var isRunning = false
         /** Display name of the running phase's size. */
@@ -53,6 +58,8 @@ class TimerService : Service() {
     private var lastNotificationKey: String? = null
     private val binder = TimerBinder()
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wakeLockWanted = false
+    private var wakeLockRenewedAt = 0L
     private var vibrator: Vibrator? = null
     private var soundMode = SoundMode.SYSTEM
     private var vibrationMode = VibrationMode.SYSTEM
@@ -91,33 +98,89 @@ class TimerService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            // Let the session do the pausing so its clock and this notification agree;
-            // with nothing bound there is no clock to stop, so just reflect the new state.
-            ACTION_TOGGLE_PAUSE -> {
-                if (onPauseToggle?.invoke() != true) {
+        // A null intent is the system restarting this sticky service after killing the process:
+        // the session (and its clock) died with it, so there is nothing for this service to show.
+        if (intent == null) return stopAsOrphan()
+
+        when (intent.action) {
+            // Let the session do the pausing so its clock and this notification agree.
+            // A false result means there is no timer to act on right now (depth or tag input):
+            // just reflect the press so the button does not appear dead.
+            ACTION_TOGGLE_PAUSE -> when (onPauseToggle?.invoke()) {
+                null -> return stopAsOrphan()
+                false -> {
                     isPaused = !isPaused
                     updateNotification()
                 }
+                true -> {}
             }
-            ACTION_DEPTH_REACHED -> onDepthReached?.invoke()
-            ACTION_EARLY_EXIT -> onEarlyExit?.invoke()
+            ACTION_DEPTH_REACHED -> onDepthReached?.invoke() ?: return stopAsOrphan()
+            ACTION_EARLY_EXIT -> onEarlyExit?.invoke() ?: return stopAsOrphan()
             else -> {
-                soundMode = intent?.getStringExtra("soundMode")?.let { SoundMode.valueOf(it) } ?: SoundMode.SYSTEM
-                vibrationMode = intent?.getStringExtra("vibrationMode")?.let { VibrationMode.valueOf(it) } ?: VibrationMode.SYSTEM
-                volumeLevel = intent?.getFloatExtra("volumeLevel", 0.5f) ?: 0.5f
-                vibrationAmplitude = intent?.getFloatExtra("vibrationAmplitude", 1.0f) ?: 1.0f
+                soundMode = intent.getStringExtra("soundMode")?.let { SoundMode.valueOf(it) } ?: SoundMode.SYSTEM
+                vibrationMode = intent.getStringExtra("vibrationMode")?.let { VibrationMode.valueOf(it) } ?: VibrationMode.SYSTEM
+                volumeLevel = intent.getFloatExtra("volumeLevel", 0.5f)
+                vibrationAmplitude = intent.getFloatExtra("vibrationAmplitude", 1.0f)
                 isRunning = true
-                if (intent?.getBooleanExtra("wakeLockEnabled", true) == true) {
-                    val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-                    wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PushSwirl::TimerWakeLock")
-                    wakeLock?.acquire()
-                }
+                wakeLockWanted = intent.getBooleanExtra("wakeLockEnabled", true)
+                if (wakeLockWanted) keepCpuAwake(force = true) else releaseWakeLock()
                 startForeground(1, createNotification())
                 lastNotificationKey = notificationKey()
             }
         }
         return START_STICKY
+    }
+
+    /**
+     * No session is attached to this service (the process was killed and restarted, or a button
+     * of a leftover notification was tapped). Rather than keep a frozen countdown on screen,
+     * tell the user the session was interrupted, if there is one to resume, and stop.
+     */
+    private fun stopAsOrphan(): Int {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.cancel(1)
+        if (SessionStorage(this).loadActiveSessionSnapshot() != null) {
+            val openPendingIntent = PendingIntent.getActivity(
+                this, 0, Intent(this, MainActivity::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
+            manager.notify(
+                INTERRUPTED_NOTIFICATION_ID,
+                NotificationCompat.Builder(this, CHANNEL_ID)
+                    .setContentTitle("Session interrupted")
+                    .setContentText("The app was closed by the system. Open PushSwirl to resume.")
+                    .setSmallIcon(R.drawable.ic_notification)
+                    .setLargeIcon(largeIcon)
+                    .setContentIntent(openPendingIntent)
+                    .setAutoCancel(true)
+                    .build()
+            )
+        }
+        releaseWakeLock()
+        stopSelf()
+        return START_NOT_STICKY
+    }
+
+    /**
+     * Holds the CPU awake while timers need it. The lock is non-reference-counted and taken with
+     * a timeout, renewed by the session's regular updates: if those stop for any reason (a hung
+     * or dead session), the lock lapses on its own instead of draining the battery.
+     */
+    private fun keepCpuAwake(force: Boolean = false) {
+        if (!wakeLockWanted) return
+        val now = SystemClock.elapsedRealtime()
+        val lock = wakeLock ?: (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "PushSwirl::TimerWakeLock")
+            .apply { setReferenceCounted(false) }
+            .also { wakeLock = it }
+        if (!force && lock.isHeld && now - wakeLockRenewedAt < WAKE_LOCK_RENEW_MS) return
+        lock.acquire(WAKE_LOCK_TIMEOUT_MS)
+        wakeLockRenewedAt = now
+    }
+
+    private fun releaseWakeLock() {
+        if (wakeLock?.isHeld == true) wakeLock?.release()
+        wakeLock = null
     }
 
     fun updateNotificationSettings(settings: NotificationSettings) {
@@ -249,6 +312,7 @@ class TimerService : Service() {
         remainingSeconds = remaining
         actionRemainingSeconds = actionRemaining
         isPaused = paused
+        keepCpuAwake()
         updateNotification()
     }
 
@@ -260,6 +324,7 @@ class TimerService : Service() {
         ttdLabel = elapsedLabel
         ttdCanFinish = canFinish
         isPaused = !running
+        if (running) keepCpuAwake()
         updateNotification()
     }
 
@@ -275,6 +340,7 @@ class TimerService : Service() {
     /** Reflects a dilation pause/resume driven from the app. */
     fun setPaused(paused: Boolean) {
         isPaused = paused
+        if (!paused) keepCpuAwake(force = true)
         updateNotification()
     }
 
@@ -320,6 +386,7 @@ class TimerService : Service() {
     }
 
     fun makeNotification(type: NotificationEvent) {
+        keepCpuAwake()
         val restore = applyCustomVolume()
         when (type) {
             NotificationEvent.PUSH_BEGIN -> {
@@ -393,8 +460,7 @@ class TimerService : Service() {
         onPauseToggle = null
         onDepthReached = null
         onEarlyExit = null
-        if (wakeLock?.isHeld == true) wakeLock?.release()
-        wakeLock = null
+        releaseWakeLock()
     }
 
     private fun formatTime(seconds: Int): String {
