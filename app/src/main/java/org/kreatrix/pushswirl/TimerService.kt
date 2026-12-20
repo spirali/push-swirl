@@ -337,7 +337,6 @@ class TimerService : Service() {
             NotificationEvent.SESSION_END -> {
                 val playSessionEnd: () -> Unit = {
                     if (sessionEndEnabled) playSound(AppSound.SESSION_END, restore) else restore?.invoke()
-                    Unit
                 }
                 if (phaseFanfareEnabled && lastPhaseEndEnabled) playSound(AppSound.PHASE_END, playSessionEnd)
                 else playSessionEnd()

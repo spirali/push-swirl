@@ -8,12 +8,13 @@ import android.os.Build
 import android.os.Bundle
 import android.util.Rational
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
-import androidx.compose.material3.adaptive.currentWindowAdaptiveInfo
+import androidx.compose.material3.adaptive.currentWindowAdaptiveInfoV2
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
@@ -39,6 +40,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         // Request notification permission for Android 13+
@@ -106,11 +108,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onPictureInPictureModeChanged(
-        inPictureInPictureMode: Boolean,
+        isInPictureInPictureMode: Boolean,
         newConfig: Configuration
     ) {
-        super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
-        isInPip = inPictureInPictureMode
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPip = isInPictureInPictureMode
     }
 }
 
@@ -121,7 +123,7 @@ fun PushSwirlApp(viewModel: SessionViewModel, isInPip: Boolean = false) {
             modifier = Modifier.fillMaxSize(),
             color = MaterialTheme.colorScheme.background
         ) {
-            val isWide = currentWindowAdaptiveInfo().windowSizeClass
+            val isWide = currentWindowAdaptiveInfoV2().windowSizeClass
                 .isWidthAtLeastBreakpoint(WindowSizeClass.WIDTH_DP_MEDIUM_LOWER_BOUND)
             CompositionLocalProvider(
                 LocalIsWideScreen provides (isWide && !isInPip),

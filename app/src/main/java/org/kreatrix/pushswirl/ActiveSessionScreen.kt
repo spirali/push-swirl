@@ -930,9 +930,8 @@ private fun SoundSettingsDialog(
                                 Text("${(local.volumeLevel * 100).roundToInt()}%", fontSize = 14.sp)
                             }
                             Slider(
-                                value = local.volumeLevel,
+                                state = rememberSliderState(value = local.volumeLevel).also { it.value = local.volumeLevel },
                                 onValueChange = { local = local.copy(volumeLevel = it) },
-                                valueRange = 0f..1f,
                                 modifier = Modifier.fillMaxWidth()
                             )
                             Spacer(modifier = Modifier.height(8.dp))
@@ -1007,9 +1006,8 @@ private fun SoundSettingsDialog(
                             Text("${(local.volumeLevel * 100).roundToInt()}%", fontSize = 14.sp)
                         }
                         Slider(
-                            value = local.volumeLevel,
+                            state = rememberSliderState(value = local.volumeLevel).also { it.value = local.volumeLevel },
                             onValueChange = { local = local.copy(volumeLevel = it) },
-                            valueRange = 0f..1f,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -1123,9 +1121,8 @@ private fun VibrationSettingsDialog(
                                 Text("${(local.vibrationAmplitude * 100).roundToInt()}%", fontSize = 14.sp)
                             }
                             Slider(
-                                value = local.vibrationAmplitude,
+                                state = rememberSliderState(value = local.vibrationAmplitude).also { it.value = local.vibrationAmplitude },
                                 onValueChange = { local = local.copy(vibrationAmplitude = it) },
-                                valueRange = 0f..1f,
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
@@ -1156,9 +1153,8 @@ private fun VibrationSettingsDialog(
                             Text("${(local.vibrationAmplitude * 100).roundToInt()}%", fontSize = 14.sp)
                         }
                         Slider(
-                            value = local.vibrationAmplitude,
+                            state = rememberSliderState(value = local.vibrationAmplitude).also { it.value = local.vibrationAmplitude },
                             onValueChange = { local = local.copy(vibrationAmplitude = it) },
-                            valueRange = 0f..1f,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }

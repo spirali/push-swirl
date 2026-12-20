@@ -556,15 +556,14 @@ fun SettingsScreen(viewModel: SessionViewModel) {
                     ) {
                         sectionTitles.forEachIndexed { i, title ->
                             ListItem(
-                                headlineContent = { Text(title) },
+                                onClick = { selectedTab = i },
                                 trailingContent = {
                                     Icon(
                                         Icons.AutoMirrored.Filled.KeyboardArrowRight,
                                         contentDescription = null
                                     )
-                                },
-                                modifier = Modifier.clickable { selectedTab = i }
-                            )
+                                }
+                            ) { Text(title) }
                             HorizontalDivider()
                         }
                     }
@@ -594,10 +593,12 @@ private fun SoundsTabContent(viewModel: SessionViewModel) {
     fun releasePermission(uriStr: String?, replacingSlot: AppSound) {
         uriStr ?: return
         if (AppSound.entries.any { it != replacingSlot && settings.customUriFor(it) == uriStr }) return
-        runCatching {
+        try {
             context.contentResolver.releasePersistableUriPermission(
                 Uri.parse(uriStr), Intent.FLAG_GRANT_READ_URI_PERMISSION
             )
+        } catch (e: SecurityException) {
+            // Grant was already gone; nothing to release.
         }
     }
 
@@ -607,10 +608,12 @@ private fun SoundsTabContent(viewModel: SessionViewModel) {
         val sound = pendingSound
         pendingSound = null
         if (uri != null && sound != null) {
-            runCatching {
+            try {
                 context.contentResolver.takePersistableUriPermission(
                     uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
+            } catch (e: SecurityException) {
+                // Provider doesn't offer persistable grants; the URI still works for this session.
             }
             // Release the previously-held grant for this slot, if any, before replacing it.
             // Skip when re-picking the same file: releasing would drop the grant just taken.
