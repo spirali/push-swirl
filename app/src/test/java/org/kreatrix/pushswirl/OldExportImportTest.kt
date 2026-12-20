@@ -92,6 +92,17 @@ class OldExportImportTest {
     }
 
     @Test
+    fun oldExports_importWithNothingDropped() {
+        for (json in listOf(v104Export, v118Export)) {
+            val read = readExport(json)!!
+            assertEquals(1, read.sessions.size)
+            assertEquals(emptyList<String>(), read.dropped)
+        }
+        assertEquals(1, readExport(v118Export)!!.tags.size)
+        assertEquals(PhaseSize.LARGE.id, readExport(v104Export)!!.sessions.single().phases[1].size)
+    }
+
+    @Test
     fun oldExports_addNoCustomSizesAndKeepLocalOnes() {
         assertEquals(existing, mergeCustomSizes(existing, parse(v104Export)))
         assertEquals(existing, mergeCustomSizes(existing, parse(v118Export)))

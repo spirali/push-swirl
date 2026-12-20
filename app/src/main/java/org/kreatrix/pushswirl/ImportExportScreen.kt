@@ -31,13 +31,7 @@ fun ImportExportScreen(viewModel: SessionViewModel) {
     ) { uri ->
         uri?.let {
             when (val result = viewModel.importSessions(it)) {
-                is ImportResult.Success -> {
-                    importResultMessage = if (result.skipped > 0) {
-                        "Imported ${result.imported} session(s)\n${result.skipped} duplicate(s) skipped"
-                    } else {
-                        "Successfully imported ${result.imported} session(s)"
-                    }
-                }
+                is ImportResult.Success -> importResultMessage = importSuccessMessage(result, from = "")
                 is ImportResult.Error -> importResultMessage = "Import failed: ${result.message}"
             }
         }
@@ -48,13 +42,8 @@ fun ImportExportScreen(viewModel: SessionViewModel) {
     ) { uri ->
         uri?.let {
             when (val result = viewModel.importFromButterfly(it)) {
-                is ImportResult.Success -> {
-                    importResultMessage = if (result.skipped > 0) {
-                        "Imported ${result.imported} session(s) from Butterfly\n${result.skipped} duplicate(s) skipped"
-                    } else {
-                        "Successfully imported ${result.imported} session(s) from Butterfly"
-                    }
-                }
+                is ImportResult.Success ->
+                    importResultMessage = importSuccessMessage(result, from = " from Butterfly")
                 is ImportResult.Error -> importResultMessage = "Butterfly import failed: ${result.message}"
             }
         }
@@ -294,5 +283,19 @@ fun ImportExportScreen(viewModel: SessionViewModel) {
                 TextButton(onClick = { exportResultMessage = null }) { Text("OK") }
             }
         )
+    }
+}
+
+/** Result text: what was imported, duplicates skipped, and anything left out as unreadable. */
+private fun importSuccessMessage(result: ImportResult.Success, from: String): String = buildString {
+    if (result.skipped == 0 && result.dropped.isEmpty()) {
+        append("Successfully imported ${result.imported} session(s)$from")
+        return@buildString
+    }
+    append("Imported ${result.imported} session(s)$from")
+    if (result.skipped > 0) append("\n${result.skipped} duplicate(s) skipped")
+    if (result.dropped.isNotEmpty()) {
+        append("\n\nSome data in the file could not be read and was left out:")
+        result.dropped.forEach { append("\n• ").append(it) }
     }
 }

@@ -4,22 +4,36 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.util.Log
 import androidx.core.content.FileProvider
+import androidx.core.util.AtomicFile
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonElement
-import com.google.gson.JsonSyntaxException
+import com.google.gson.JsonParseException
+import com.google.gson.JsonParser
 import com.google.gson.TypeAdapter
 import com.google.gson.TypeAdapterFactory
 import com.google.gson.reflect.TypeToken
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonWriter
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.FileOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.*
 
 class SessionStorage(private val context: Context) {
+    companion object {
+        private const val TAG = "SessionStorage"
+        private const val SESSIONS_FILE = "sessions.json"
+        private const val LEGACY_SESSIONS_KEY = "sessions"
+        /** One lock for every SessionStorage instance: the ViewModel, widget and reminder share the file. */
+        private val sessionsLock = Any()
+    }
+
     private val prefs = context.getSharedPreferences("pushswirl_prefs", Context.MODE_PRIVATE)
     private val gson = GsonBuilder()
         .registerTypeAdapterFactory(LegacyPhaseDurationAdapterFactory)
@@ -46,16 +60,73 @@ class SessionStorage(private val context: Context) {
         }
     }
 
-    fun saveSessions(sessions: List<Session>) {
-        val json = gson.toJson(sessions)
-        prefs.edit().putString("sessions", json).apply()
+    // ============================================================================
+    // SESSIONS - kept in their own file (not in prefs), so writing a setting does not rewrite
+    // the whole history and saving a session does not rewrite every setting.
+    // ============================================================================
+
+    private val sessionsFile = AtomicFile(File(context.filesDir, SESSIONS_FILE))
+
+    fun saveSessions(sessions: List<Session>) = synchronized(sessionsLock) {
+        migrateLegacySessions()
+        writeSessionsFile(gson.toJson(sessions))
     }
 
-    fun loadSessions(): List<Session> {
-        val json = prefs.getString("sessions", null) ?: return emptyList()
-        val type = object : TypeToken<List<Session>>() {}.type
-        val raw: List<Session> = gson.fromJson(json, type) ?: return emptyList()
-        return raw.map { it.withNullDefaults() }
+    /**
+     * All recorded sessions. Never throws on bad data: records that cannot be read are dropped,
+     * and the file as it was is first copied aside (sessions-damaged-<time>.json) so nothing is
+     * lost for good, then rewritten with the readable records so it is clean from then on.
+     */
+    fun loadSessions(): List<Session> = synchronized(sessionsLock) {
+        migrateLegacySessions()
+        val json = readSessionsFile() ?: return emptyList()
+        val parsed = parseSessions(json)
+        if (parsed.damaged) {
+            val copy = File(context.filesDir, "sessions-damaged-${System.currentTimeMillis()}.json")
+            try {
+                copy.writeText(json)
+                Log.w(TAG, "Unreadable session data copied to ${copy.name}; kept ${parsed.sessions.size} sessions")
+                writeSessionsFile(gson.toJson(parsed.sessions))
+            } catch (e: IOException) {
+                // Could not keep a copy: leave the file untouched rather than lose its records.
+                Log.e(TAG, "Could not preserve unreadable session data", e)
+            }
+        }
+        return parsed.sessions
+    }
+
+    /**
+     * Sessions used to be a single JSON string in prefs. Moves it into the sessions file once,
+     * unparsed, so even data this version cannot read is carried over and handled by loadSessions().
+     */
+    private fun migrateLegacySessions() {
+        val legacy = prefs.getString(LEGACY_SESSIONS_KEY, null) ?: return
+        // If the file exists, an earlier move got as far as writing it: only the cleanup is left.
+        if (!sessionsFile.baseFile.exists() && !writeSessionsFile(legacy)) return
+        prefs.edit().remove(LEGACY_SESSIONS_KEY).apply()
+    }
+
+    /** Null when there is no sessions file yet. Other read errors propagate rather than look like "no sessions". */
+    private fun readSessionsFile(): String? =
+        try {
+            sessionsFile.readFully().toString(Charsets.UTF_8)
+        } catch (e: FileNotFoundException) {
+            null
+        }
+
+    /** Replaces the file in one step: a write cut off part-way leaves the previous version intact. */
+    private fun writeSessionsFile(json: String): Boolean {
+        var out: FileOutputStream? = null
+        return try {
+            out = sessionsFile.startWrite()
+            out.write(json.toByteArray(Charsets.UTF_8))
+            sessionsFile.finishWrite(out)
+            true
+        } catch (e: IOException) {
+            out?.let { sessionsFile.failWrite(it) }
+            Log.e(TAG, "Could not save sessions", e)
+            false
+        }
     }
 
     fun addSession(session: Session) {
@@ -496,51 +567,20 @@ class SessionStorage(private val context: Context) {
             val json = inputStream?.bufferedReader()?.use { it.readText() }
                 ?: return ImportResult.Error("Could not read file")
 
-            // Try to parse as ExportData first
-            val exportData = try {
-                gson.fromJson(json, ExportData::class.java)
-            } catch (e: JsonSyntaxException) {
-                return ImportResult.Error("Invalid file format")
+            val export = readExport(json) ?: return ImportResult.Error("Invalid file format")
+            if (export.sessions.isEmpty()) {
+                return ImportResult.Error(
+                    if (export.dropped.isEmpty()) "No sessions found in file"
+                    else "None of the sessions in the file could be read"
+                )
             }
 
-            if (exportData.sessions.isEmpty()) {
-                return ImportResult.Error("No sessions found in file")
-            }
-
-            // Convert SessionExport back to Session
             val currentSessions = loadSessions().toMutableList()
+            val existingIds = currentSessions.map { it.id }.toHashSet()
             var importedCount = 0
             var skippedCount = 0
-
-            exportData.sessions.forEach { sessionExport ->
-                // Check if session already exists by ID
-                if (currentSessions.none { it.id == sessionExport.id }) {
-                    // Infer config from phases (config is never exported)
-                    val config = inferConfigFromPhases(sessionExport.phases)
-
-                    // Parse timestamp
-                    val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.getDefault())
-                    val timestamp = try {
-                        isoFormat.parse(sessionExport.timestamp)?.time ?: System.currentTimeMillis()
-                    } catch (e: Exception) {
-                        System.currentTimeMillis()
-                    }
-                    // Absent for exports created before startTimestamp existed;
-                    // withNullDefaults() will derive it on next load in that case.
-                    val startTimestamp = sessionExport.startTimestamp?.let {
-                        try { isoFormat.parse(it)?.time } catch (e: Exception) { null }
-                    }
-
-                    val session = Session(
-                        id = sessionExport.id,
-                        config = config,
-                        phases = sessionExport.phases,
-                        totalSeconds = sessionExport.totalSeconds,
-                        timestamp = timestamp,
-                        tagIds = sessionExport.tagIds ?: emptyList(),
-                        note = sessionExport.note ?: "",
-                        startTimestamp = startTimestamp
-                    )
+            for (session in export.sessions) {
+                if (existingIds.add(session.id)) {
                     currentSessions.add(session)
                     importedCount++
                 } else {
@@ -552,48 +592,19 @@ class SessionStorage(private val context: Context) {
             currentSessions.sortByDescending { it.timestamp }
             saveSessions(currentSessions)
 
-            // Restore Day 0 date if present in the export
-            exportData.day0Date?.let { isoStr ->
-                try {
-                    val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.getDefault())
-                    isoFormat.parse(isoStr)?.time?.let { saveDay0Date(it) }
-                } catch (_: Exception) {}
-            }
-
-            // Restore milestones if present in the export
-            exportData.milestones?.let { exported ->
-                try {
-                    val isoFormat = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.getDefault())
-                    val restored = exported.mapNotNull { m ->
-                        isoFormat.parse(m.date)?.time?.let { Milestone(it, m.comment) }
-                    }.sortedBy { it.date }
-                    saveMilestones(restored)
-                } catch (_: Exception) {}
-            }
+            export.day0Date?.let { saveDay0Date(it) }
+            // An export carries the full milestone list, so it replaces the local one.
+            export.milestones?.let { saveMilestones(it.sortedBy { m -> m.date }) }
 
             // Merge imported tags — add any tag whose UUID is not already in local storage
-            exportData.tags?.let { exportedTags ->
-                val localTags = loadTags().toMutableList()
-                val localTagIds = localTags.map { it.id }.toHashSet()
-                var changed = false
-                for (tagExport in exportedTags) {
-                    if (tagExport.id !in localTagIds) {
-                        try {
-                            localTags += Tag(
-                                id = tagExport.id,
-                                name = tagExport.name,
-                                color = TagColor.valueOf(tagExport.color)
-                            )
-                            changed = true
-                        } catch (_: IllegalArgumentException) {}
-                    }
-                }
-                if (changed) saveTags(localTags)
-            }
+            val localTags = loadTags()
+            val localTagIds = localTags.map { it.id }.toHashSet()
+            val newTags = export.tags.filter { localTagIds.add(it.id) }
+            if (newTags.isNotEmpty()) saveTags(localTags + newTags)
 
-            mergeImportedSizes(exportData)
+            mergeImportedSizes(export.sizeData)
 
-            ImportResult.Success(importedCount, skippedCount)
+            ImportResult.Success(importedCount, skippedCount, export.dropped)
         } catch (e: Exception) {
             ImportResult.Error("Import failed: ${e.message}")
         }
@@ -624,13 +635,14 @@ class SessionStorage(private val context: Context) {
             val existingIds = currentSessions.map { it.id }.toHashSet()
             var importedCount = 0
             var skippedCount = 0
+            var unreadableCount = 0
 
             val dateFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault())
 
             for (line in lines.drop(1)) {
                 if (line.isBlank()) continue
                 val f = line.split(",").map { it.trim() }
-                if (f.size < 5) continue
+                if (f.size < 5) { unreadableCount++; continue }
 
                 val dateStr      = f.getOrElse(0) { "" }
                 val startTimeStr = f.getOrElse(1) { "" }
@@ -648,8 +660,9 @@ class SessionStorage(private val context: Context) {
                 if (id in existingIds) { skippedCount++; continue }
 
                 val timestamp = try {
-                    dateFmt.parse("$dateStr $startTimeStr")?.time ?: continue
-                } catch (_: Exception) { continue }
+                    dateFmt.parse("$dateStr $startTimeStr")?.time
+                } catch (_: Exception) { null }
+                if (timestamp == null) { unreadableCount++; continue }
 
                 val startSec = butterflyTimeToSeconds(startTimeStr)
                 val endSec   = butterflyTimeToSeconds(endTimeStr)
@@ -662,7 +675,7 @@ class SessionStorage(private val context: Context) {
                         Pair(dynMediumSec ?: 0, dynLargeSec ?: 0)
                     staticSec != null ->
                         Pair(staticSec / 2, staticSec / 2)
-                    else -> continue
+                    else -> { unreadableCount++; continue }
                 }
 
                 val phases = mutableListOf<PhaseData>()
@@ -681,7 +694,7 @@ class SessionStorage(private val context: Context) {
                         depthCm = finalDepth
                     )
                 }
-                if (phases.isEmpty()) continue
+                if (phases.isEmpty()) { unreadableCount++; continue }
 
                 val session = Session(
                     id = id,
@@ -699,7 +712,10 @@ class SessionStorage(private val context: Context) {
             currentSessions.sortByDescending { it.timestamp }
             saveSessions(currentSessions)
 
-            ImportResult.Success(importedCount, skippedCount)
+            ImportResult.Success(
+                importedCount, skippedCount,
+                listOfNotNull(countOf(unreadableCount, "row").takeIf { unreadableCount > 0 })
+            )
         } catch (e: Exception) {
             ImportResult.Error("Import failed: ${e.message}")
         }
@@ -818,6 +834,143 @@ data class SessionExport(
     val startTimestamp: String? = null
 )
 
+/** "1 session", "3 sessions". */
+internal fun countOf(n: Int, noun: String): String = if (n == 1) "1 $noun" else "$n ${noun}s"
+
+/**
+ * An export file once unreadable entries are taken out. [dropped] lists what was, one item per
+ * kind ("2 sessions"). [milestones] is null when the file has none (keep the local ones).
+ */
+internal class ReadExport(
+    val sessions: List<Session>,
+    val tags: List<Tag>,
+    val milestones: List<Milestone>?,
+    val day0Date: Long?,
+    /** Valid size definitions and the kept sessions, for [mergeCustomSizes]. */
+    val sizeData: ExportData,
+    val dropped: List<String>
+)
+
+private fun parseIsoDate(value: String?): Long? =
+    value?.let {
+        try {
+            SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.getDefault()).parse(it)?.time
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+/**
+ * Reads an export file entry by entry, so one bad entry costs only itself instead of failing
+ * the whole import. Returns null when the text is not an export at all (not a JSON object, or
+ * no sessions list). A session is unreadable without an id, phases with a size, or a valid date.
+ */
+@Suppress("SENSELESS_COMPARISON")
+internal fun readExport(json: String): ReadExport? {
+    val root = try { JsonParser.parseString(json) } catch (e: JsonParseException) { return null }
+    if (!root.isJsonObject) return null
+    val obj = root.asJsonObject
+    if (obj.get("sessions")?.isJsonArray != true) return null
+    val dropped = mutableListOf<String>()
+
+    /** Entries of list [key] that parse as [cls] and pass [valid]; null when the list is absent. */
+    fun <T> readList(key: String, noun: String, cls: Class<T>, valid: (T) -> Boolean): List<T>? {
+        val element = obj.get(key)
+        if (element == null || element.isJsonNull) return null
+        if (!element.isJsonArray) { dropped += "the $noun list"; return null }
+        var bad = 0
+        val items = element.asJsonArray.mapNotNull { el ->
+            val item = try { sessionsGson.fromJson(el, cls) } catch (e: RuntimeException) { null }
+            if (item != null && valid(item)) item else { bad++; null }
+        }
+        if (bad > 0) dropped += countOf(bad, noun)
+        return items
+    }
+
+    val sessionExports = readList("sessions", "session", SessionExport::class.java) { s ->
+        !s.id.isNullOrBlank() && s.phases != null && s.phases.all { it != null && it.size != null } &&
+            parseIsoDate(s.timestamp) != null
+    }.orEmpty()
+    val sessions = sessionExports.map { s ->
+        Session(
+            id = s.id,
+            config = inferConfigFromPhases(s.phases), // config is never exported
+            phases = s.phases,
+            totalSeconds = s.totalSeconds,
+            timestamp = parseIsoDate(s.timestamp)!!,
+            tagIds = s.tagIds?.filterNotNull() ?: emptyList(),
+            note = s.note ?: "",
+            // Absent in older exports; withNullDefaults() derives it on load.
+            startTimestamp = parseIsoDate(s.startTimestamp)
+        )
+    }
+
+    val tags = readList("tags", "tag", TagExport::class.java) { t ->
+        t.id != null && t.name != null && TagColor.entries.any { it.name == t.color }
+    }.orEmpty().map { Tag(id = it.id, name = it.name, color = TagColor.valueOf(it.color)) }
+
+    val milestones = readList("milestones", "milestone", MilestoneExport::class.java) { m ->
+        parseIsoDate(m.date) != null
+    }?.map { Milestone(parseIsoDate(it.date)!!, it.comment ?: "") }
+
+    val sizes = readList("sizes", "custom size", SizeExport::class.java) { it.id != null }
+
+    val day0Element = obj.get("day0Date")
+    val day0Date = if (day0Element == null || day0Element.isJsonNull) null else {
+        val text = if (day0Element.isJsonPrimitive) day0Element.asString else null
+        parseIsoDate(text).also { if (it == null) dropped += "the Day 0 date" }
+    }
+
+    return ReadExport(
+        sessions = sessions,
+        tags = tags,
+        milestones = milestones,
+        day0Date = day0Date,
+        sizeData = ExportData(exportDate = "", appVersion = "", sizes = sizes, sessions = sessionExports),
+        dropped = dropped
+    )
+}
+
+/** Readable sessions from stored JSON, and whether anything in it had to be dropped. */
+internal class ParsedSessions(val sessions: List<Session>, val damaged: Boolean)
+
+private val sessionsGson: Gson = GsonBuilder()
+    .registerTypeAdapterFactory(LegacyPhaseDurationAdapterFactory)
+    .create()
+
+/**
+ * Parses stored sessions record by record, so one bad record costs only itself. Never throws:
+ * unparseable JSON yields no sessions, marked damaged.
+ */
+internal fun parseSessions(json: String): ParsedSessions {
+    val root = try {
+        JsonParser.parseString(json)
+    } catch (e: JsonParseException) {
+        return ParsedSessions(emptyList(), damaged = true)
+    }
+    if (root.isJsonNull) return ParsedSessions(emptyList(), damaged = false)
+    if (!root.isJsonArray) return ParsedSessions(emptyList(), damaged = true)
+    var damaged = false
+    val sessions = root.asJsonArray.mapNotNull { element ->
+        val session = try {
+            sessionsGson.fromJson(element, Session::class.java)
+        } catch (e: RuntimeException) {
+            null
+        }
+        if (session != null && session.hasRequiredFields()) session.withNullDefaults()
+        else { damaged = true; null }
+    }
+    return ParsedSessions(sessions, damaged)
+}
+
+/**
+ * Gson fills missing fields with null even on non-nullable Kotlin types; a record without
+ * these would crash wherever it is used, so it counts as unreadable.
+ */
+@Suppress("SENSELESS_COMPARISON")
+private fun Session.hasRequiredFields(): Boolean =
+    id != null && config != null && phases != null && phases.all { it != null && it.size != null }
+
 // Gson sets missing fields to null even on non-nullable Kotlin types.
 // This patches sessions deserialized from older JSON that predate tagIds/note.
 // startTimestamp is derived from timestamp/totalSeconds for records saved before it existed.
@@ -848,7 +1001,11 @@ fun Session.toExport(): SessionExport {
  * Result of an import operation
  */
 sealed class ImportResult {
-    data class Success(val imported: Int, val skipped: Int) : ImportResult()
+    /**
+     * [skipped]: sessions already present. [dropped]: what could not be read and was left out,
+     * one item per kind, e.g. "2 sessions", "1 tag"; empty when everything was read.
+     */
+    data class Success(val imported: Int, val skipped: Int, val dropped: List<String> = emptyList()) : ImportResult()
     data class Error(val message: String) : ImportResult()
 }
 

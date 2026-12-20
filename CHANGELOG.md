@@ -8,6 +8,8 @@
 * Fixed: session timer stopped when the app was swiped away from recents
 * "Session interrupted" notification when the system closes the app mid-session
 * Fixed: possible battery drain from a wake lock that was never released
+* Fixed: damaged session data no longer crashes the app on start
+* Import: unreadable entries are skipped and listed in the result, instead of failing the whole import
 
 ## v1.18
 
