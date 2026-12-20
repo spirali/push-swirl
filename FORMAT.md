@@ -18,6 +18,7 @@ The export file is a **UTF-8 encoded JSON** file. It contains metadata about the
 | `appVersion` | String | The version of the PushSwirl app used to create the export. |
 | `day0Date` | String? | *Optional.* ISO 8601 timestamp of the Day 0 start date. Absent when no start date is set. Restored on import when present; absent in exports from older app versions. |
 | `tags` | Array? | *Optional.* List of Tag objects defining all tags used in this export. Sessions reference tags by UUID via their `tagIds` field. Absent in exports from older app versions. |
+| `sizes` | Array? | *Optional.* List of Size objects defining the user's custom phase sizes, in phase order. Phases reference them by UUID via their `size` field. Absent when there are no custom sizes and in exports from older app versions. |
 | `sessions` | Array | A list of Session objects. |
 
 ### Session Object (`SessionExport`) 
@@ -34,7 +35,7 @@ The export file is a **UTF-8 encoded JSON** file. It contains metadata about the
 ### Phase Object (`PhaseData`) 
 | Key | Type | Description |
 | :--- | :--- | :--- |
-| `size` | String | The size category (`SMALL`, `MEDIUM`, `LARGE`, `XL`). |
+| `size` | String | The size: one of the standard sizes `SMALL`, `MEDIUM`, `LARGE`, `XL`, or the UUID of a custom size defined in `sizes`. |
 | `ttdSeconds` | Long | "TTD": Seconds taken before the dilation timer started. |
 | `dilationMinutes` | Integer | The planned duration for this phase in minutes. Any positive whole number; app versions up to 1.15 only ever produced 5, 10, 15 or 30. |
 | `earlyFinishSecondsRemaining` | Integer? | *Optional.* If the phase was ended early, the number of seconds remaining on the clock. |
@@ -47,6 +48,13 @@ The export file is a **UTF-8 encoded JSON** file. It contains metadata about the
 | `id` | String | UUID identifying the tag. |
 | `name` | String | Display name of the tag. |
 | `color` | String | Color of the tag. One of: `RED`, `ORANGE`, `GREEN`, `BLUE`. |
+
+### Size Object (`SizeExport`)
+| Key | Type | Description |
+| :--- | :--- | :--- |
+| `id` | String | UUID identifying the custom size. Never changes, so it matches across renames and between devices. |
+| `name` | String | Display name of the size. |
+| `color` | String | Color of the size in statistics. One of: `RED`, `PINK`, `DEEP_PURPLE`, `INDIGO`, `TEAL`, `LIME`, `GOLD`, `DEEP_ORANGE`, `BROWN`, `BLUE_GREY`. |
 
 ---
 
@@ -62,7 +70,7 @@ The session configuration itself is not part of the export file — on import it
 
 ## Backward Compatibility
 
-All optional fields (`day0Date`, `tags`, `tagIds`, `note`, `pauseSeconds`, `startTimestamp`) are absent from exports created by older versions of the app. The app handles missing fields gracefully on import:
+All optional fields (`day0Date`, `tags`, `sizes`, `tagIds`, `note`, `pauseSeconds`, `startTimestamp`) are absent from exports created by older versions of the app. The app handles missing fields gracefully on import:
 - Missing `tags` / `tagIds` / `note`: sessions are imported with no tags and a blank note.
 - Missing `pauseSeconds`: phase is imported as having no break configured.
 - Missing `startTimestamp`: the app derives an approximate start time by subtracting `totalSeconds` from `timestamp`.
@@ -70,6 +78,10 @@ All optional fields (`day0Date`, `tags`, `tagIds`, `note`, `pauseSeconds`, `star
 - `dilationMinutes` outside the old 5/10/15/30 set: importable by any version, but versions before 1.16 could not reconstruct a matching session configuration from it and treated such a phase as skipped.
 
 On import, any tag from the `tags` array whose UUID does not already exist locally is added to the local tag list.
+
+Custom sizes are merged the same way: a size from the `sizes` array whose UUID is not known locally is added after the existing custom sizes; a size that already exists locally keeps its local name and color. A phase whose `size` is neither a standard size nor defined anywhere gets a placeholder custom size named "Imported size", which can be renamed in Settings → Sizes. An unknown `color` is read as `BLUE_GREY`.
+
+Exports that contain custom sizes cannot be fully read by app versions before 1.19: those versions do not know the custom size UUIDs in a phase's `size` field.
 
 ---
 

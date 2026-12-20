@@ -60,6 +60,8 @@ fun SessionHistoryScreen(viewModel: SessionViewModel) {
             ) {
                 SortControlsRow(
                     sortField = viewModel.historySortField,
+                    options = viewModel.historySortOptions,
+                    labelOf = viewModel::historySortLabel,
                     ascending = viewModel.historySortAscending,
                     onFieldChange = { viewModel.historySortField = it },
                     onToggleDirection = { viewModel.historySortAscending = !viewModel.historySortAscending }
@@ -77,6 +79,7 @@ fun SessionHistoryScreen(viewModel: SessionViewModel) {
                             gapMs = gaps[session.id],
                             allTags = viewModel.tags,
                             depthUnit = viewModel.depthUnit,
+                            sizeTitle = viewModel::sizeTitle,
                             expanded = expandedIds[session.id] == true,
                             onExpandedChange = { expandedIds[session.id] = it },
                             onEdit = { viewModel.navigateTo(AppScreen.EditSession(session)) },
@@ -93,6 +96,8 @@ fun SessionHistoryScreen(viewModel: SessionViewModel) {
 @Composable
 private fun SortControlsRow(
     sortField: HistorySortField,
+    options: List<HistorySortField>,
+    labelOf: (HistorySortField) -> String,
     ascending: Boolean,
     onFieldChange: (HistorySortField) -> Unit,
     onToggleDirection: () -> Unit
@@ -111,7 +116,7 @@ private fun SortControlsRow(
             modifier = Modifier.weight(1f)
         ) {
             OutlinedTextField(
-                value = sortField.label,
+                value = labelOf(sortField),
                 onValueChange = {},
                 readOnly = true,
                 label = { Text("Sort by") },
@@ -122,9 +127,9 @@ private fun SortControlsRow(
                 singleLine = true
             )
             ExposedDropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
-                HistorySortField.entries.forEach { field ->
+                options.forEach { field ->
                     DropdownMenuItem(
-                        text = { Text(field.label) },
+                        text = { Text(labelOf(field)) },
                         onClick = { onFieldChange(field); expanded = false },
                         contentPadding = ExposedDropdownMenuDefaults.ItemContentPadding
                     )
@@ -146,6 +151,7 @@ fun SessionCard(
     gapMs: Long?,
     allTags: List<Tag>,
     depthUnit: DepthUnit,
+    sizeTitle: (String) -> String,
     expanded: Boolean,
     onExpandedChange: (Boolean) -> Unit,
     onEdit: () -> Unit,
@@ -216,7 +222,7 @@ fun SessionCard(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(text = phase.size.name, fontWeight = FontWeight.Medium)
+                                Text(text = sizeTitle(phase.size), fontWeight = FontWeight.Medium)
                                 if (phase.wasFinishedEarly) {
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Surface(

@@ -150,7 +150,7 @@ fun ActiveSessionScreen(viewModel: SessionViewModel) {
 }
 
 @Composable
-fun TTDView(viewModel: SessionViewModel, phase: PhaseSize, isWideScreen: Boolean = false) {
+fun TTDView(viewModel: SessionViewModel, phase: String, isWideScreen: Boolean = false) {
     val blinded = viewModel.sessionConfig.blindedTtdTimer
 
     if (isWideScreen) {
@@ -164,7 +164,7 @@ fun TTDView(viewModel: SessionViewModel, phase: PhaseSize, isWideScreen: Boolean
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = phase.name,
+                    text = viewModel.sizeTitle(phase),
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -204,7 +204,7 @@ fun TTDView(viewModel: SessionViewModel, phase: PhaseSize, isWideScreen: Boolean
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = phase.name,
+                text = viewModel.sizeTitle(phase),
                 fontSize = 32.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -345,7 +345,7 @@ private fun TTDButtons(viewModel: SessionViewModel) {
 }
 
 @Composable
-fun DepthInputView(viewModel: SessionViewModel, phase: PhaseSize, isWideScreen: Boolean = false) {
+fun DepthInputView(viewModel: SessionViewModel, phase: String, isWideScreen: Boolean = false) {
     val unit = viewModel.depthUnit
     var depthText by remember { mutableStateOf(unit.inputText(viewModel.currentDepthInput)) }
 
@@ -384,7 +384,7 @@ fun DepthInputView(viewModel: SessionViewModel, phase: PhaseSize, isWideScreen: 
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = phase.name,
+                    text = viewModel.sizeTitle(phase),
                     fontSize = 32.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -435,7 +435,7 @@ fun DepthInputView(viewModel: SessionViewModel, phase: PhaseSize, isWideScreen: 
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = phase.name,
+                text = viewModel.sizeTitle(phase),
                 fontSize = 32.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -479,7 +479,7 @@ fun DepthInputView(viewModel: SessionViewModel, phase: PhaseSize, isWideScreen: 
 }
 
 @Composable
-fun DilationView(viewModel: SessionViewModel, phase: PhaseSize, action: DilationAction, isWideScreen: Boolean = false) {
+fun DilationView(viewModel: SessionViewModel, phase: String, action: DilationAction, isWideScreen: Boolean = false) {
     var showEarlyFinishDialog by remember { mutableStateOf(false) }
     var showAddTimeDialog by remember { mutableStateOf(false) }
     var showSoundDialog by remember { mutableStateOf(false) }
@@ -499,7 +499,7 @@ fun DilationView(viewModel: SessionViewModel, phase: PhaseSize, action: Dilation
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = phase.name,
+                    text = viewModel.sizeTitle(phase),
                     fontSize = 24.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.primary
@@ -546,7 +546,7 @@ fun DilationView(viewModel: SessionViewModel, phase: PhaseSize, action: Dilation
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = phase.name,
+                text = viewModel.sizeTitle(phase),
                 fontSize = 32.sp,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
@@ -1277,7 +1277,7 @@ fun PipSessionView(viewModel: SessionViewModel) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             when (val state = viewModel.sessionState) {
                 is SessionState.TTD -> {
-                    PipHeading("${state.phase.name} · TTD")
+                    PipHeading("${viewModel.sizeTitle(state.phase)} · TTD")
                     PipClock(
                         if (viewModel.sessionConfig.blindedTtdTimer) "••:••"
                         else formatTime(viewModel.ttdSeconds)
@@ -1292,7 +1292,7 @@ fun PipSessionView(viewModel: SessionViewModel) {
                         state.action == DilationAction.PUSH -> "Push"
                         else -> "Swirl"
                     }
-                    PipHeading("${state.phase.name} · $what")
+                    PipHeading("${viewModel.sizeTitle(state.phase)} · $what")
                     if (viewModel.sessionConfig.actionTime == 0) {
                         // Static: there is no push/swirl clock, so the phase clock is all there is.
                         PipClock(formatTime(viewModel.dilationRemainingSeconds.toLong()))
@@ -1311,7 +1311,7 @@ fun PipSessionView(viewModel: SessionViewModel) {
                 }
 
                 is SessionState.DepthInput -> {
-                    PipHeading("${state.phase.name} · Depth")
+                    PipHeading("${viewModel.sizeTitle(state.phase)} · Depth")
                     PipClock(formatTime(viewModel.dilationRemainingSeconds.toLong()))
                     PipCaption("Waiting for depth")
                 }

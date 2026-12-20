@@ -19,10 +19,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
-private val COLOR_SMALL  = Color(0xFF66BB6A)
-private val COLOR_MEDIUM = Color(0xFF42A5F5)
-private val COLOR_LARGE  = Color(0xFFFFA726)
-private val COLOR_XL     = Color(0xFFAB47BC)
+private val COLOR_LENGTH = Color(0xFF42A5F5)
 private val COLOR_GAP    = Color(0xFF26C6DA)
 
 private const val CHART_DENSE_THRESHOLD = 30
@@ -57,8 +54,10 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
     val day0Date = viewModel.day0Date
     val milestones = viewModel.milestones
     val onSurface = MaterialTheme.colorScheme.onSurface
-    val ttdVisibleSizes = viewModel.ttdVisibleSizes
-    val depthVisibleSizes = viewModel.depthVisibleSizes
+    val ttdHiddenSizes = viewModel.ttdHiddenSizes
+    val depthHiddenSizes = viewModel.depthHiddenSizes
+    // Every size as (id, label, color), standard then custom, in phase order.
+    val sizes = viewModel.allSizes.map { Triple(it.id, it.label, Color(it.colorArgb)) }
 
     fun sessionPeriodKey(session: Session, sortedMilestones: List<Milestone>): Long? {
         var key: Long? = null
@@ -68,7 +67,7 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
 
     // Compute filtered + sorted sessions for charts
     val depthUnit = viewModel.depthUnit
-    val chartData = remember(sessions, statsFilterDays, statsExcludedPeriodKeys, statsFilterTagIds, day0Date, onSurface, ttdVisibleSizes, depthVisibleSizes, milestones, depthUnit) {
+    val chartData = remember(sessions, statsFilterDays, statsExcludedPeriodKeys, statsFilterTagIds, day0Date, onSurface, ttdHiddenSizes, depthHiddenSizes, milestones, depthUnit, sizes) {
         val cutoff = statsFilterDays?.let { System.currentTimeMillis() - it * 24L * 60 * 60 * 1000 }
         val sortedMilestones = milestones.sortedBy { it.date }
         val filtered = run {
@@ -123,21 +122,16 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
             }
         }
 
-        // One line per phase size in [visibleSizes]; [valueOf] picks the plotted value (null = no point).
-        fun perSizeSeries(visibleSizes: Set<PhaseSize>, valueOf: (PhaseData) -> Float?): List<ChartSeries> {
-            val inputs = listOf(
-                Triple(PhaseSize.SMALL,  "Small",  COLOR_SMALL),
-                Triple(PhaseSize.MEDIUM, "Medium", COLOR_MEDIUM),
-                Triple(PhaseSize.LARGE,  "Large",  COLOR_LARGE),
-                Triple(PhaseSize.XL,     "XL",     COLOR_XL),
-            ).filter { (size, _, _) -> size in visibleSizes }.map { (size, label, color) ->
+        // One line per phase size not in [hiddenSizes]; [valueOf] picks the plotted value (null = no point).
+        fun perSizeSeries(hiddenSizes: Set<String>, valueOf: (PhaseData) -> Float?): List<ChartSeries> {
+            val inputs = sizes.filter { (size, _, _) -> size !in hiddenSizes }.map { (size, label, color) ->
                 val points = sorted.mapIndexedNotNull { idx, session ->
                     session.phases.find { it.size == size }?.let(valueOf)?.let { value ->
                         ChartPoint(sessionX(session, idx), value)
                     }
                 }
                 Triple(color, label, points)
-            }
+            }.filter { (_, _, points) -> points.isNotEmpty() }
             val maOnly = inputs.any { (_, _, points) -> points.size > CHART_DENSE_THRESHOLD }
             return inputs.flatMap { (color, label, points) ->
                 val tintedReg = Color(
@@ -149,10 +143,10 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
                 buildSeries(color, label, points, maOnly, regColor = tintedReg)
             }
         }
-        val ttdSeries = perSizeSeries(ttdVisibleSizes) { it.ttdSeconds.toFloat() }
+        val ttdSeries = perSizeSeries(ttdHiddenSizes) { it.ttdSeconds.toFloat() }
         // Depth is stored in cm; plot it in the user's unit. A 0 depth (e.g. from a Butterfly import) means
         // "not recorded" and is skipped, otherwise it would drag the axis down to 0.
-        val depthSeries = perSizeSeries(depthVisibleSizes) { phase ->
+        val depthSeries = perSizeSeries(depthHiddenSizes) { phase ->
             phase.depthCm?.takeIf { it > 0f }?.let { depthUnit.fromCm(it).toFloat() }
         }
 
@@ -167,7 +161,7 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
         val lengthPoints = sorted.mapIndexed { idx, session ->
             ChartPoint(sessionX(session, idx), session.totalSeconds.toFloat() / 60f)
         }
-        val lengthSeries = buildSeries(COLOR_MEDIUM, "Length", lengthPoints, lengthPoints.size > CHART_DENSE_THRESHOLD)
+        val lengthSeries = buildSeries(COLOR_LENGTH, "Length", lengthPoints, lengthPoints.size > CHART_DENSE_THRESHOLD)
 
         ChartSeriesSet(ttdSeries, gapSeries, lengthSeries, depthSeries)
     }
@@ -175,7 +169,7 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
     val hasDepthData = remember(sessions) { sessions.any { s -> s.phases.any { (it.depthCm ?: 0f) > 0f } } }
 
     // Stacked TTD layers + sum regression lines
-    val ttdStackedData = remember(sessions, statsFilterDays, statsExcludedPeriodKeys, statsFilterTagIds, day0Date, ttdVisibleSizes, milestones) {
+    val ttdStackedData = remember(sessions, statsFilterDays, statsExcludedPeriodKeys, statsFilterTagIds, day0Date, ttdHiddenSizes, milestones, sizes) {
         val cutoff = statsFilterDays?.let { System.currentTimeMillis() - it * 24L * 60 * 60 * 1000 }
         val sortedMilestones = milestones.sortedBy { it.date }
         val filtered = run {
@@ -188,12 +182,11 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
         }
         val sorted = filtered.sortedBy { it.timestamp }
 
-        val layers = listOf(
-            Triple(PhaseSize.SMALL,  "Small",  COLOR_SMALL),
-            Triple(PhaseSize.MEDIUM, "Medium", COLOR_MEDIUM),
-            Triple(PhaseSize.LARGE,  "Large",  COLOR_LARGE),
-            Triple(PhaseSize.XL,     "XL",     COLOR_XL),
-        ).filter { (size, _, _) -> size in ttdVisibleSizes }
+        // An unused custom size would add only an empty band, so it is left out.
+        val layers = sizes.filter { (size, _, _) ->
+            size !in ttdHiddenSizes &&
+                (PhaseSize.isStandard(size) || sorted.any { s -> s.phases.any { it.size == size } })
+        }
          .map { (size, label, color) ->
             val points = sorted.mapIndexed { idx, session ->
                 val x = if (day0Date != null) (session.timestamp - day0Date) / 86_400_000f else idx.toFloat()
@@ -208,7 +201,7 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
     val ttdStackedLayers = ttdStackedData
 
     // Per-phase scatter: X = gap to previous session (hours), Y = TTD (seconds)
-    val ttdGapScatter: List<ScatterData> = remember(sessions, statsFilterDays, statsExcludedPeriodKeys, statsFilterTagIds, day0Date, milestones) {
+    val ttdGapScatter: List<ScatterData> = remember(sessions, statsFilterDays, statsExcludedPeriodKeys, statsFilterTagIds, day0Date, milestones, sizes) {
         val cutoff2 = statsFilterDays?.let { System.currentTimeMillis() - it * 24L * 60 * 60 * 1000 }
         val sortedMilestones2 = milestones.sortedBy { it.date }
         val filtered = run {
@@ -234,12 +227,7 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
             return scatterBoundaries.count { dayX >= it }
         }
 
-        listOf(
-            Triple(PhaseSize.SMALL,  "Small",  COLOR_SMALL),
-            Triple(PhaseSize.MEDIUM, "Medium", COLOR_MEDIUM),
-            Triple(PhaseSize.LARGE,  "Large",  COLOR_LARGE),
-            Triple(PhaseSize.XL,     "XL",     COLOR_XL),
-        ).mapNotNull { (size, label, color) ->
+        sizes.mapNotNull { (size, label, color) ->
             val raw = sorted.mapNotNull { session ->
                 val phase = session.phases.find { it.size == size } ?: return@mapNotNull null
                 val gapHours = (gaps[session.id] ?: return@mapNotNull null).toFloat() / 3_600_000f
@@ -445,14 +433,14 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
                         modifier = Modifier.padding(horizontal = 8.dp)
                     )
 
-                    if (stats.smallTTD  > 0) StatCard(title = "Small",  value = formatDuration(stats.smallTTD.toLong()))
-                    if (stats.mediumTTD > 0) StatCard(title = "Medium", value = formatDuration(stats.mediumTTD.toLong()))
-                    if (stats.largeTTD  > 0) StatCard(title = "Large",  value = formatDuration(stats.largeTTD.toLong()))
-                    if (stats.xlTTD     > 0) StatCard(title = "XL",     value = formatDuration(stats.xlTTD.toLong()))
+                    sizes.forEach { (size, label, _) ->
+                        val avg = stats.ttdBySize[size] ?: 0.0
+                        if (avg > 0) StatCard(title = label, value = formatDuration(avg.toLong()))
+                    }
 
                     // TTD chart (line with MA + regression per phase)
                     ChartCard(title = "TTD") {
-                        SizeFilterChips(ttdVisibleSizes) { viewModel.toggleTtdSize(it) }
+                        SizeFilterChips(sizes, ttdHiddenSizes) { viewModel.toggleTtdSize(it) }
                         if (ttdSeries.isNotEmpty()) {
                             Spacer(modifier = Modifier.height(8.dp))
                             LineChart(
@@ -473,7 +461,7 @@ fun StatisticsScreen(viewModel: SessionViewModel) {
                     // Keyed on recorded data, not on depthSeries, so deselecting every size keeps the chips.
                     if (hasDepthData) {
                         ChartCard(title = "Depth") {
-                            SizeFilterChips(depthVisibleSizes) { viewModel.toggleDepthSize(it) }
+                            SizeFilterChips(sizes, depthHiddenSizes) { viewModel.toggleDepthSize(it) }
                             if (depthSeries.isNotEmpty()) {
                                 Spacer(modifier = Modifier.height(8.dp))
                                 LineChart(
@@ -655,19 +643,19 @@ internal fun formatDepthTick(value: Float, unit: DepthUnit): String =
         .stripTrailingZeros().toPlainString() + " " + unit.label
 
 @Composable
-private fun SizeFilterChips(visibleSizes: Set<PhaseSize>, onToggle: (PhaseSize) -> Unit) {
-    Row(
+private fun SizeFilterChips(
+    sizes: List<Triple<String, String, Color>>,
+    hiddenSizes: Set<String>,
+    onToggle: (String) -> Unit
+) {
+    // Wraps: with custom sizes there can be more chips than fit on one line.
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        listOf(
-            Triple(PhaseSize.SMALL,  "Small",  COLOR_SMALL),
-            Triple(PhaseSize.MEDIUM, "Medium", COLOR_MEDIUM),
-            Triple(PhaseSize.LARGE,  "Large",  COLOR_LARGE),
-            Triple(PhaseSize.XL,     "XL",     COLOR_XL),
-        ).forEach { (size, label, color) ->
+        sizes.forEach { (size, label, color) ->
             FilterChip(
-                selected = size in visibleSizes,
+                selected = size !in hiddenSizes,
                 onClick = { onToggle(size) },
                 label = { Text(label) },
                 colors = FilterChipDefaults.filterChipColors(

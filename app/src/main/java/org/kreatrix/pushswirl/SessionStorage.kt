@@ -156,6 +156,7 @@ class SessionStorage(private val context: Context) {
             .putInt("custom_phase_time_medium", times.medium)
             .putInt("custom_phase_time_large", times.large)
             .putInt("custom_phase_time_xl", times.xl)
+            .putString("custom_phase_time_custom", gson.toJson(times.custom))
             .apply()
     }
 
@@ -166,8 +167,42 @@ class SessionStorage(private val context: Context) {
             small = read("custom_phase_time_small"),
             medium = read("custom_phase_time_medium"),
             large = read("custom_phase_time_large"),
-            xl = read("custom_phase_time_xl")
+            xl = read("custom_phase_time_xl"),
+            custom = loadCustomSizeTimes()
         )
+    }
+
+    private fun loadCustomSizeTimes(): Map<String, Int> {
+        val json = prefs.getString("custom_phase_time_custom", null) ?: return emptyMap()
+        return try {
+            val type = object : TypeToken<Map<String, Int>>() {}.type
+            val raw: Map<String, Int>? = gson.fromJson(json, type)
+            raw.orEmpty().mapValues { (_, m) -> m.coerceIn(MIN_CUSTOM_PHASE_MINUTES, MAX_CUSTOM_PHASE_MINUTES) }
+        } catch (e: Exception) { emptyMap() }
+    }
+
+    /** Ids of the standard sizes hidden from the New Session screen. */
+    fun saveHiddenStandardSizes(ids: Set<String>) {
+        prefs.edit().putStringSet("hidden_standard_sizes", ids).apply()
+    }
+
+    fun loadHiddenStandardSizes(): Set<String> =
+        prefs.getStringSet("hidden_standard_sizes", null)?.toSet().orEmpty()
+
+    /** User-defined sizes, in phase order. */
+    fun saveCustomSizes(sizes: List<CustomSize>) {
+        prefs.edit().putString("custom_sizes", gson.toJson(sizes)).apply()
+    }
+
+    @Suppress("SENSELESS_COMPARISON")
+    fun loadCustomSizes(): List<CustomSize> {
+        val json = prefs.getString("custom_sizes", null) ?: return emptyList()
+        return try {
+            val raw: List<CustomSize> =
+                gson.fromJson(json, object : TypeToken<List<CustomSize>>() {}.type) ?: emptyList()
+            // Gson leaves an unknown enum value null even on a non-null Kotlin type.
+            raw.filter { it.id != null }.map { if (it.color == null) it.copy(color = SizeColor.BLUE_GREY) else it }
+        } catch (e: Exception) { emptyList() }
     }
 
     fun saveActiveSessionSnapshot(snapshot: ActiveSessionSnapshot) {
@@ -318,7 +353,7 @@ class SessionStorage(private val context: Context) {
         return StatsFilter(days, keys, tagIds)
     }
 
-    fun getLastDepthForSize(size: PhaseSize): Float {
+    fun getLastDepthForSize(size: String): Float {
         // Get the last recorded depth from sessions that have depth recorded
         val sessions = loadSessions()
         val lastPhaseWithDepth = sessions
@@ -339,23 +374,11 @@ class SessionStorage(private val context: Context) {
     }
 
     fun calculateStatsFromSessions(sessions: List<Session>): SessionStats {
-        if (sessions.isEmpty()) return SessionStats(0.0, 0.0, 0.0, 0.0, 0.0, 0, 0.0)
+        if (sessions.isEmpty()) return SessionStats(emptyMap(), 0.0, 0, 0.0)
 
-        val smallTTDs = mutableListOf<Double>()
-        val mediumTTDs = mutableListOf<Double>()
-        val largeTTDs = mutableListOf<Double>()
-        val xlTTDs = mutableListOf<Double>()
-
-        sessions.forEach { session ->
-            session.phases.forEach { phase ->
-                when (phase.size) {
-                    PhaseSize.SMALL -> smallTTDs.add(phase.ttdSeconds.toDouble())
-                    PhaseSize.MEDIUM -> mediumTTDs.add(phase.ttdSeconds.toDouble())
-                    PhaseSize.LARGE -> largeTTDs.add(phase.ttdSeconds.toDouble())
-                    PhaseSize.XL -> xlTTDs.add(phase.ttdSeconds.toDouble())
-                }
-            }
-        }
+        val ttdBySize = sessions.flatMap { it.phases }
+            .groupBy({ it.size }, { it.ttdSeconds.toDouble() })
+            .mapValues { (_, ttds) -> calculateSimpleAverage(ttds) }
 
         val avgTimeBetweenSessions = if (sessions.size < 2) 0.0 else {
             val sorted = sessions.sortedBy { it.timestamp }
@@ -365,10 +388,7 @@ class SessionStorage(private val context: Context) {
 
         return SessionStats(
             totalSessions = sessions.size,
-            smallTTD = calculateSimpleAverage(smallTTDs),
-            mediumTTD = calculateSimpleAverage(mediumTTDs),
-            largeTTD = calculateSimpleAverage(largeTTDs),
-            xlTTD = calculateSimpleAverage(xlTTDs),
+            ttdBySize = ttdBySize,
             sessionLength = calculateSimpleAverage(sessions.map { it.totalSeconds.toDouble() }),
             avgTimeBetweenSessions = avgTimeBetweenSessions
         )
@@ -387,6 +407,7 @@ class SessionStorage(private val context: Context) {
             day0Date = loadDay0Date()?.let { isoFormat.format(Date(it)) },
             milestones = loadMilestones().map { MilestoneExport(isoFormat.format(Date(it.date)), it.comment) },
             tags = loadTags().map { TagExport(it.id, it.name, it.color.name) },
+            sizes = loadCustomSizes().map { SizeExport(it.id, it.name, it.color.name) }.ifEmpty { null },
             sessions = sessions.map { it.toExport() }
         )
 
@@ -570,6 +591,8 @@ class SessionStorage(private val context: Context) {
                 if (changed) saveTags(localTags)
             }
 
+            mergeImportedSizes(exportData)
+
             ImportResult.Success(importedCount, skippedCount)
         } catch (e: Exception) {
             ImportResult.Error("Import failed: ${e.message}")
@@ -645,14 +668,14 @@ class SessionStorage(private val context: Context) {
                 val phases = mutableListOf<PhaseData>()
                 if (mediumDurSec > 0) {
                     phases += PhaseData(
-                        size = PhaseSize.MEDIUM,
+                        size = PhaseSize.MEDIUM.id,
                         ttdSeconds = insertionSec,
                         dilationMinutes = phaseMinutesFromSeconds(mediumDurSec)
                     )
                 }
                 if (largeDurSec > 0) {
                     phases += PhaseData(
-                        size = PhaseSize.LARGE,
+                        size = PhaseSize.LARGE.id,
                         ttdSeconds = 0L,
                         dilationMinutes = phaseMinutesFromSeconds(largeDurSec),
                         depthCm = finalDepth
@@ -682,6 +705,12 @@ class SessionStorage(private val context: Context) {
         }
     }
 
+    private fun mergeImportedSizes(exportData: ExportData) {
+        val local = loadCustomSizes()
+        val merged = mergeCustomSizes(local, exportData)
+        if (merged.size != local.size) saveCustomSizes(merged)
+    }
+
     private fun butterflyTimeToSeconds(time: String): Int {
         val parts = time.split(":")
         return (parts.getOrNull(0)?.toIntOrNull() ?: 0) * 3600 +
@@ -693,27 +722,62 @@ class SessionStorage(private val context: Context) {
     private fun phaseMinutesFromSeconds(seconds: Int): Int =
         kotlin.math.round(seconds / 60.0).toInt().coerceAtLeast(1)
 
-    /**
-     * Infer session config from the phases that were completed.
-     * Config is not exported, so it's always reconstructed from phases on import.
-     */
-    private fun inferConfigFromPhases(phases: List<PhaseData>): SessionConfig {
-        fun minutesFor(size: PhaseSize) =
-            phases.find { it.size == size }?.dilationMinutes ?: PHASE_SKIPPED
+}
 
-        val small = minutesFor(PhaseSize.SMALL)
-        val medium = minutesFor(PhaseSize.MEDIUM)
-        val large = minutesFor(PhaseSize.LARGE)
-        val xl = minutesFor(PhaseSize.XL)
+/**
+ * Infer session config from the phases that were completed.
+ * Config is not exported, so it's always reconstructed from phases on import.
+ */
+internal fun inferConfigFromPhases(phases: List<PhaseData>): SessionConfig {
+    fun minutesFor(size: PhaseSize) =
+        phases.find { it.size == size.id }?.dilationMinutes ?: PHASE_SKIPPED
 
-        // Check if any phase has depth recorded
-        val hasDepth = phases.any { it.depthCm != null }
+    val small = minutesFor(PhaseSize.SMALL)
+    val medium = minutesFor(PhaseSize.MEDIUM)
+    val large = minutesFor(PhaseSize.LARGE)
+    val xl = minutesFor(PhaseSize.XL)
+    val custom = phases.filter { !PhaseSize.isStandard(it.size) }
+        .associate { it.size to it.dilationMinutes }
+        .ifEmpty { null }
 
-        val actionTime = phases.firstOrNull()?.actionTime ?: 15
-        val pauseSeconds = phases.firstOrNull()?.pauseSeconds ?: 0
+    // Check if any phase has depth recorded
+    val hasDepth = phases.any { it.depthCm != null }
 
-        return SessionConfig(small, medium, large, xl, actionTime, recordDepth = hasDepth, pauseSeconds = pauseSeconds)
+    val actionTime = phases.firstOrNull()?.actionTime ?: 15
+    val pauseSeconds = phases.firstOrNull()?.pauseSeconds ?: 0
+
+    return SessionConfig(small, medium, large, xl, actionTime, recordDepth = hasDepth,
+        pauseSeconds = pauseSeconds, custom = custom)
+}
+
+/**
+ * Local custom sizes plus every custom size from the export whose UUID is not known locally; a
+ * local size with the same UUID keeps its own name and color. A phase whose size is neither
+ * standard nor defined anywhere (e.g. a hand-edited file) gets a placeholder size, so it can be
+ * renamed and is never orphaned. Exports from before custom sizes existed add nothing.
+ */
+@Suppress("SENSELESS_COMPARISON")
+internal fun mergeCustomSizes(local: List<CustomSize>, exportData: ExportData): List<CustomSize> {
+    val result = local.toMutableList()
+    val knownIds = local.map { it.id }.toHashSet()
+    exportData.sizes?.forEach { sizeExport ->
+        if (sizeExport.id != null && sizeExport.id !in knownIds && !PhaseSize.isStandard(sizeExport.id)) {
+            val color = SizeColor.entries.firstOrNull { it.name == sizeExport.color } ?: SizeColor.BLUE_GREY
+            result += CustomSize(
+                id = sizeExport.id,
+                name = sizeExport.name?.takeIf { it.isNotBlank() } ?: "Imported size",
+                color = color
+            )
+            knownIds += sizeExport.id
+        }
     }
+    exportData.sessions.flatMap { it.phases }.map { it.size }.distinct().forEach { id ->
+        if (id != null && id !in knownIds && !PhaseSize.isStandard(id)) {
+            result += CustomSize(id = id, name = "Imported size", color = SizeColor.BLUE_GREY)
+            knownIds += id
+        }
+    }
+    return result
 }
 
 /**
@@ -728,12 +792,16 @@ data class MilestoneExport(
 
 data class TagExport(val id: String, val name: String, val color: String)
 
+/** A custom size definition; fields nullable because Gson may leave them null on bad input. */
+data class SizeExport(val id: String?, val name: String?, val color: String?)
+
 data class ExportData(
     val exportDate: String,
     val appVersion: String,
     val day0Date: String? = null,
     val milestones: List<MilestoneExport>? = null,
     val tags: List<TagExport>? = null,
+    val sizes: List<SizeExport>? = null,
     val sessions: List<SessionExport>
 )
 

@@ -162,7 +162,7 @@ fun EditSessionScreen(viewModel: SessionViewModel) {
 
             session.phases.forEachIndexed { i, phase ->
                 Text(
-                    text = phase.size.name,
+                    text = viewModel.sizeTitle(phase.size),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.primary

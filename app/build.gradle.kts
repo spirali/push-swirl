@@ -2,14 +2,17 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     alias(libs.plugins.android.application)
-    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.compose.compiler)
-    id("org.jetbrains.kotlin.plugin.parcelize")
+    alias(libs.plugins.kotlin.parcelize)
 }
 
 android {
     namespace = "org.kreatrix.pushswirl"
-    compileSdk = 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "org.kreatrix.pushswirl"
@@ -18,7 +21,6 @@ android {
         versionCode = 19
         versionName = "1.19"
 
-        setProperty("archivesBaseName", "push_swirl-v$versionName")
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -42,6 +44,10 @@ android {
         includeInApk = false
         includeInBundle = false
     }
+}
+
+base {
+    archivesName = "push_swirl-v${android.defaultConfig.versionName}"
 }
 
 kotlin {

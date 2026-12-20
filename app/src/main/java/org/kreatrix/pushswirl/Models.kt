@@ -47,9 +47,60 @@ data class Tag(
     val color: TagColor
 ) : Parcelable
 
-enum class PhaseSize {
-    SMALL, MEDIUM, LARGE, XL
+/**
+ * The four built-in phase sizes. A size is identified everywhere (phase data, config, export) by a
+ * plain string id: for these the enum name ("SMALL"), for a user-defined [CustomSize] its UUID.
+ * [colorArgb] is the size's color in statistics.
+ */
+enum class PhaseSize(val label: String, val colorArgb: Long) {
+    SMALL("Small", 0xFF66BB6A),
+    MEDIUM("Medium", 0xFF42A5F5),
+    LARGE("Large", 0xFFFFA726),
+    XL("XL", 0xFFAB47BC);
+
+    val id: String get() = name
+
+    companion object {
+        fun fromId(id: String): PhaseSize? = entries.firstOrNull { it.name == id }
+        fun isStandard(id: String): Boolean = fromId(id) != null
+    }
 }
+
+/**
+ * Preset colors for custom sizes in statistics. Chosen to stay distinct from the standard size
+ * colors above and readable on both light and dark chart backgrounds.
+ */
+enum class SizeColor(val argb: Long) {
+    RED(0xFFEF5350),
+    PINK(0xFFEC407A),
+    DEEP_PURPLE(0xFF7E57C2),
+    INDIGO(0xFF5C6BC0),
+    TEAL(0xFF26A69A),
+    LIME(0xFFC0CA33),
+    GOLD(0xFFFBC02D),
+    DEEP_ORANGE(0xFFFF7043),
+    BROWN(0xFF8D6E63),
+    BLUE_GREY(0xFF78909C)
+}
+
+/**
+ * A user-defined phase size. Its [id] is a UUID that never changes, so sessions recorded with
+ * it keep matching after a rename and across export/import between devices. Custom sizes run
+ * after the standard ones, in the order of the stored list.
+ */
+data class CustomSize(
+    val id: String = UUID.randomUUID().toString(),
+    val name: String,
+    val color: SizeColor
+)
+
+/** Display data of any size, standard or custom, resolved from its id. */
+data class SizeInfo(
+    val id: String,
+    val label: String,
+    val colorArgb: Long,
+    val isCustom: Boolean
+)
 
 /** Phase durations are plain minute counts; 0 means the phase is skipped. */
 const val PHASE_SKIPPED = 0
@@ -67,22 +118,26 @@ data class CustomPhaseTimes(
     val small: Int = DEFAULT_CUSTOM_PHASE_MINUTES,
     val medium: Int = DEFAULT_CUSTOM_PHASE_MINUTES,
     val large: Int = DEFAULT_CUSTOM_PHASE_MINUTES,
-    val xl: Int = DEFAULT_CUSTOM_PHASE_MINUTES
+    val xl: Int = DEFAULT_CUSTOM_PHASE_MINUTES,
+    // Custom time of each user-defined size, by size id; a missing entry means the default.
+    val custom: Map<String, Int> = emptyMap()
 ) {
-    fun forSize(size: PhaseSize): Int = when (size) {
+    fun forSize(sizeId: String): Int = when (PhaseSize.fromId(sizeId)) {
         PhaseSize.SMALL -> small
         PhaseSize.MEDIUM -> medium
         PhaseSize.LARGE -> large
         PhaseSize.XL -> xl
+        null -> custom[sizeId] ?: DEFAULT_CUSTOM_PHASE_MINUTES
     }
 
-    fun withSize(size: PhaseSize, minutes: Int): CustomPhaseTimes {
+    fun withSize(sizeId: String, minutes: Int): CustomPhaseTimes {
         val m = minutes.coerceIn(MIN_CUSTOM_PHASE_MINUTES, MAX_CUSTOM_PHASE_MINUTES)
-        return when (size) {
+        return when (PhaseSize.fromId(sizeId)) {
             PhaseSize.SMALL -> copy(small = m)
             PhaseSize.MEDIUM -> copy(medium = m)
             PhaseSize.LARGE -> copy(large = m)
             PhaseSize.XL -> copy(xl = m)
+            null -> copy(custom = custom + (sizeId to m))
         }
     }
 }
@@ -108,26 +163,36 @@ data class SessionConfig(
     val addTagsNoteAtEnd: Boolean = false,
     val blindedTtdTimer: Boolean = false,
     // Rest inserted after each push/swirl switch, in seconds. 0 = no pause.
-    val pauseSeconds: Int = 0
+    val pauseSeconds: Int = 0,
+    // Durations of custom sizes in minutes, by size id. Nullable for configs saved before custom
+    // sizes existed; a missing entry means the phase is skipped.
+    val custom: Map<String, Int>? = null
 ) : Parcelable {
-    /** Duration of [size] in minutes, or [PHASE_SKIPPED] when the phase is skipped. */
-    fun getDuration(size: PhaseSize): Int {
-        return when (size) {
+    /** Duration of the size [sizeId] in minutes, or [PHASE_SKIPPED] when the phase is skipped. */
+    fun getDuration(sizeId: String): Int {
+        return when (PhaseSize.fromId(sizeId)) {
             PhaseSize.SMALL -> small
             PhaseSize.MEDIUM -> medium
             PhaseSize.LARGE -> large
             PhaseSize.XL -> xl
+            null -> custom?.get(sizeId) ?: PHASE_SKIPPED
         }
     }
 
-    fun getActivePhases(): List<PhaseSize> {
-        return PhaseSize.entries.filter { getDuration(it) != PHASE_SKIPPED }
+    /**
+     * Size ids of the phases this session runs, in order: the standard sizes first, then the
+     * custom sizes in [customOrder] (the user's order from Settings).
+     */
+    fun getActivePhases(customOrder: List<String>): List<String> {
+        val standard = PhaseSize.entries.map { it.id }.filter { getDuration(it) != PHASE_SKIPPED }
+        return standard + customOrder.filter { getDuration(it) != PHASE_SKIPPED }
     }
 }
 
 @Parcelize
 data class PhaseData(
-    val size: PhaseSize,
+    // Size id: a PhaseSize name ("SMALL", ...) or a CustomSize UUID
+    val size: String,
     val ttdSeconds: Long,
     val dilationMinutes: Int,
     // Nullable for backward compatibility with old sessions that predate action time config
@@ -168,10 +233,8 @@ data class Session(
 ) : Parcelable
 
 data class SessionStats(
-    val smallTTD: Double,
-    val mediumTTD: Double,
-    val largeTTD: Double,
-    val xlTTD: Double,
+    // Average TTD in seconds per size id; sizes with no recorded phase are absent.
+    val ttdBySize: Map<String, Double>,
     val sessionLength: Double,
     val totalSessions: Int,
     val avgTimeBetweenSessions: Double  // in seconds; 0 if fewer than 2 sessions
@@ -213,7 +276,7 @@ data class ActiveSessionSnapshot(
     val completedPhases: List<PhaseData>,
     val currentPhaseIndex: Int,
     val stateType: String,            // "TTD", "DEPTH_INPUT", "DILATION"
-    val currentPhaseSize: String,     // PhaseSize enum name
+    val currentPhaseSize: String,     // size id
     val sessionStartWallClock: Long,  // System.currentTimeMillis() at session start
     val saveWallClock: Long,          // System.currentTimeMillis() when snapshot was saved
     val ttdElapsedMs: Long,           // total accumulated TTD ms at save time
@@ -224,5 +287,9 @@ data class ActiveSessionSnapshot(
     val dilationPaused: Boolean,
     val earlyFinishSecondsRemaining: Int?,
     val currentPhaseDepth: Float?,
-    val sessionEndWallClock: Long = 0L  // set only for DEPTH_INPUT state
+    val sessionEndWallClock: Long = 0L, // set only for DEPTH_INPUT state
+    // Size ids of the session's phases in run order; null for snapshots saved before custom
+    // sizes existed (then derived from the config). Kept so reordering custom sizes in Settings
+    // cannot shift the phases of an interrupted session.
+    val activePhases: List<String>? = null
 )

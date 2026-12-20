@@ -28,19 +28,18 @@ sealed class AppScreen {
 
 sealed class SessionState {
     object Idle : SessionState()
-    data class TTD(val phase: PhaseSize) : SessionState()
-    data class DepthInput(val phase: PhaseSize) : SessionState()
-    data class Dilation(val phase: PhaseSize, val action: DilationAction) : SessionState()
+    // phase = size id (see PhaseSize / CustomSize)
+    data class TTD(val phase: String) : SessionState()
+    data class DepthInput(val phase: String) : SessionState()
+    data class Dilation(val phase: String, val action: DilationAction) : SessionState()
     object TagNoteInput : SessionState()
 }
 
-enum class HistorySortField(val label: String) {
-    DATE("Date"),
-    SESSION_LENGTH("Length"),
-    TTD_SMALL("TTD Small"),
-    TTD_MEDIUM("TTD Medium"),
-    TTD_LARGE("TTD Large"),
-    TTD_XL("TTD XL")
+sealed class HistorySortField {
+    object Date : HistorySortField()
+    object SessionLength : HistorySortField()
+    /** TTD of the phase with size id [sizeId]; sessions without that phase sort last. */
+    data class Ttd(val sizeId: String) : HistorySortField()
 }
 
 class SessionViewModel(application: Application) : AndroidViewModel(application) {
@@ -76,6 +75,12 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     var milestones by mutableStateOf(storage.loadMilestones())
     var tags by mutableStateOf(storage.loadTags())
         private set
+    /** User-defined sizes in phase order (they run after the standard sizes). */
+    var customSizes by mutableStateOf(storage.loadCustomSizes())
+        private set
+    /** Ids of standard sizes hidden in Settings → Sizes; they are not offered in New Session. */
+    var hiddenStandardSizes by mutableStateOf(storage.loadHiddenStandardSizes())
+        private set
 
     // Interrupted session resume
     var pendingResume by mutableStateOf<ActiveSessionSnapshot?>(null)
@@ -83,7 +88,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     // Active session state
     var sessionState by mutableStateOf<SessionState>(SessionState.Idle)
-    var activePhases by mutableStateOf<List<PhaseSize>>(emptyList())
+    var activePhases by mutableStateOf<List<String>>(emptyList())
     var currentPhaseIndex by mutableIntStateOf(0)
     var dilationPaused by mutableStateOf(false)
 
@@ -196,21 +201,29 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     // History and stats
     var sessions by mutableStateOf(storage.loadSessions())
-    var historySortField by mutableStateOf(HistorySortField.DATE)
+    var historySortField by mutableStateOf<HistorySortField>(HistorySortField.Date)
     var historySortAscending by mutableStateOf(false)
+
+    /** Every way History can be sorted: date, length, then the TTD of each size. */
+    val historySortOptions: List<HistorySortField>
+        get() = listOf(HistorySortField.Date, HistorySortField.SessionLength) +
+            allSizes.map { HistorySortField.Ttd(it.id) }
+
+    fun historySortLabel(field: HistorySortField): String = when (field) {
+        HistorySortField.Date -> "Date"
+        HistorySortField.SessionLength -> "Length"
+        is HistorySortField.Ttd -> "TTD ${sizeLabel(field.sizeId)}"
+    }
 
     val sortedSessions: List<Session>
         get() {
-            fun Session.ttdFor(size: PhaseSize): Long =
+            fun Session.ttdFor(size: String): Long =
                 phases.find { it.size == size }?.ttdSeconds ?: Long.MAX_VALUE
             val cmp = Comparator<Session> { a, b ->
-                when (historySortField) {
-                    HistorySortField.DATE           -> a.timestamp.compareTo(b.timestamp)
-                    HistorySortField.SESSION_LENGTH -> a.totalSeconds.compareTo(b.totalSeconds)
-                    HistorySortField.TTD_SMALL      -> a.ttdFor(PhaseSize.SMALL).compareTo(b.ttdFor(PhaseSize.SMALL))
-                    HistorySortField.TTD_MEDIUM     -> a.ttdFor(PhaseSize.MEDIUM).compareTo(b.ttdFor(PhaseSize.MEDIUM))
-                    HistorySortField.TTD_LARGE      -> a.ttdFor(PhaseSize.LARGE).compareTo(b.ttdFor(PhaseSize.LARGE))
-                    HistorySortField.TTD_XL         -> a.ttdFor(PhaseSize.XL).compareTo(b.ttdFor(PhaseSize.XL))
+                when (val field = historySortField) {
+                    HistorySortField.Date          -> a.timestamp.compareTo(b.timestamp)
+                    HistorySortField.SessionLength -> a.totalSeconds.compareTo(b.totalSeconds)
+                    is HistorySortField.Ttd        -> a.ttdFor(field.sizeId).compareTo(b.ttdFor(field.sizeId))
                 }
             }
             return if (historySortAscending) sessions.sortedWith(cmp) else sessions.sortedWith(cmp.reversed())
@@ -257,16 +270,20 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         return result
     }
 
-    var ttdVisibleSizes by mutableStateOf(PhaseSize.entries.toSet())
+    // Sizes switched off in the statistics charts. Kept as "hidden" rather than "visible" so a
+    // newly added custom size shows up without being switched on first.
+    var ttdHiddenSizes by mutableStateOf(emptySet<String>())
+        private set
 
-    fun toggleTtdSize(size: PhaseSize) {
-        ttdVisibleSizes = if (size in ttdVisibleSizes) ttdVisibleSizes - size else ttdVisibleSizes + size
+    fun toggleTtdSize(size: String) {
+        ttdHiddenSizes = if (size in ttdHiddenSizes) ttdHiddenSizes - size else ttdHiddenSizes + size
     }
 
-    var depthVisibleSizes by mutableStateOf(PhaseSize.entries.toSet())
+    var depthHiddenSizes by mutableStateOf(emptySet<String>())
+        private set
 
-    fun toggleDepthSize(size: PhaseSize) {
-        depthVisibleSizes = if (size in depthVisibleSizes) depthVisibleSizes - size else depthVisibleSizes + size
+    fun toggleDepthSize(size: String) {
+        depthHiddenSizes = if (size in depthHiddenSizes) depthHiddenSizes - size else depthHiddenSizes + size
     }
 
     init {
@@ -407,11 +424,93 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         SessionReminder.reschedule(getApplication())
     }
 
-    /** Sets the custom (rightmost) duration offered for [size]; clamped to 1..99 minutes. */
-    fun updateCustomPhaseTime(size: PhaseSize, minutes: Int) {
-        customPhaseTimes = customPhaseTimes.withSize(size, minutes)
+    /** Sets the custom (rightmost) duration offered for size [sizeId]; clamped to 1..99 minutes. */
+    fun updateCustomPhaseTime(sizeId: String, minutes: Int) {
+        customPhaseTimes = customPhaseTimes.withSize(sizeId, minutes)
         storage.saveCustomPhaseTimes(customPhaseTimes)
     }
+
+    // ============================================================================
+    // SIZES - the four standard ones plus user-defined custom sizes
+    // ============================================================================
+
+    /** All sizes in phase order: standard first, then custom in the user's order. */
+    val allSizes: List<SizeInfo>
+        get() = PhaseSize.entries.map { SizeInfo(it.id, it.label, it.colorArgb, isCustom = false) } +
+            customSizes.map { SizeInfo(it.id, it.name, it.color.argb, isCustom = true) }
+
+    /** Display data for a size id; an id with no definition (should not happen) shows as "Unknown". */
+    fun sizeInfo(sizeId: String): SizeInfo =
+        PhaseSize.fromId(sizeId)?.let { SizeInfo(it.id, it.label, it.colorArgb, isCustom = false) }
+            ?: customSizes.firstOrNull { it.id == sizeId }?.let { SizeInfo(it.id, it.name, it.color.argb, isCustom = true) }
+            ?: SizeInfo(sizeId, "Unknown", SizeColor.BLUE_GREY.argb, isCustom = true)
+
+    fun sizeLabel(sizeId: String): String = sizeInfo(sizeId).label
+
+    /** Upper-case heading used on the session, history and edit screens ("MEDIUM"). */
+    fun sizeTitle(sizeId: String): String = sizeLabel(sizeId).uppercase(Locale.getDefault())
+
+    /** True when [name] would clash with another size (case-insensitive); [exceptId] is the size being edited. */
+    fun isSizeNameTaken(name: String, exceptId: String? = null): Boolean =
+        allSizes.any { it.id != exceptId && it.label.equals(name.trim(), ignoreCase = true) }
+
+    /** Number of recorded sessions with a phase of size [sizeId] (incl. an interrupted session). */
+    fun sessionCountUsingSize(sizeId: String): Int {
+        val recorded = sessions.count { s -> s.phases.any { it.size == sizeId } }
+        val interrupted = pendingResume?.let { snap ->
+            val inSnapshot = snap.completedPhases.any { it.size == sizeId } ||
+                snap.sessionConfig.getDuration(sizeId) != PHASE_SKIPPED
+            if (inSnapshot && sessions.none { it.id == snap.sessionId }) 1 else 0
+        } ?: 0
+        return recorded + interrupted
+    }
+
+    fun setStandardSizeHidden(size: PhaseSize, hidden: Boolean) {
+        hiddenStandardSizes = if (hidden) hiddenStandardSizes + size.id else hiddenStandardSizes - size.id
+        storage.saveHiddenStandardSizes(hiddenStandardSizes)
+    }
+
+    fun addCustomSize(size: CustomSize) {
+        customSizes = customSizes + size
+        storage.saveCustomSizes(customSizes)
+    }
+
+    fun updateCustomSize(updated: CustomSize) {
+        customSizes = customSizes.map { if (it.id == updated.id) updated else it }
+        storage.saveCustomSizes(customSizes)
+    }
+
+    /** Moves a custom size one step earlier ([delta] = -1) or later (+1) in the phase order. */
+    fun moveCustomSize(sizeId: String, delta: Int) {
+        val from = customSizes.indexOfFirst { it.id == sizeId }
+        val to = from + delta
+        if (from < 0 || to !in customSizes.indices) return
+        customSizes = customSizes.toMutableList().apply { add(to, removeAt(from)) }
+        storage.saveCustomSizes(customSizes)
+    }
+
+    /**
+     * Deletes a custom size. Refused (returns false) while any session, including an interrupted
+     * one, still has a phase of that size, so recorded data never loses its size.
+     */
+    fun removeCustomSize(sizeId: String): Boolean {
+        if (isSizeInActiveSession(sizeId) || sessionCountUsingSize(sizeId) > 0) return false
+        customSizes = customSizes.filter { it.id != sizeId }
+        storage.saveCustomSizes(customSizes)
+        if (sizeId in customPhaseTimes.custom) {
+            customPhaseTimes = customPhaseTimes.copy(custom = customPhaseTimes.custom - sizeId)
+            storage.saveCustomPhaseTimes(customPhaseTimes)
+        }
+        sessionConfig.custom?.let { if (sizeId in it) sessionConfig = sessionConfig.copy(custom = it - sizeId) }
+        ttdHiddenSizes = ttdHiddenSizes - sizeId
+        depthHiddenSizes = depthHiddenSizes - sizeId
+        if ((historySortField as? HistorySortField.Ttd)?.sizeId == sizeId) historySortField = HistorySortField.Date
+        return true
+    }
+
+    /** A running session counts as a use, even before its first phase is recorded. */
+    private fun isSizeInActiveSession(sizeId: String): Boolean =
+        sessionState !is SessionState.Idle && sizeId in activePhases
 
     fun updateDay0Date(epochMillis: Long?) {
         day0Date = epochMillis
@@ -479,7 +578,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     // ============================================================================
 
     fun startSession() {
-        activePhases = sessionConfig.getActivePhases()
+        activePhases = sessionConfig.getActivePhases(customSizes.map { it.id })
         if (activePhases.isEmpty()) return
 
         currentPhaseIndex = 0
@@ -536,13 +635,13 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         val service = timerService ?: return
         when (val state = sessionState) {
             is SessionState.TTD -> service.updateTtdState(
-                phase = state.phase,
+                phaseLabel = sizeLabel(state.phase),
                 elapsedLabel = ttdNotificationLabel(),
                 running = ttdRunning,
                 canFinish = ttdRunning || ttdSeconds > 0
             )
             is SessionState.Dilation -> service.updateTimerState(
-                state.phase, state.action, dilationRemainingSeconds, actionRemainingSeconds, dilationPaused
+                sizeLabel(state.phase), state.action, dilationRemainingSeconds, actionRemainingSeconds, dilationPaused
             )
             else -> service.clearPhaseActions()
         }
@@ -665,7 +764,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                     actionPauseRemainingSeconds =
                         (((actionPauseEndTime - now) + 999) / 1000).toInt().coerceAtLeast(0)
                     timerService?.updateTimerState(
-                        (sessionState as? SessionState.Dilation)?.phase, null,
+                        (sessionState as? SessionState.Dilation)?.phase?.let(::sizeLabel), null,
                         dilationRemainingSeconds, actionPauseRemainingSeconds, dilationPaused
                     )
                     if (now >= actionPauseEndTime) {
@@ -722,7 +821,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
                 }
 
                 // Update service notification
-                val phase = (sessionState as? SessionState.Dilation)?.phase
+                val phase = (sessionState as? SessionState.Dilation)?.phase?.let(::sizeLabel)
                 val action = (sessionState as? SessionState.Dilation)?.action
                 timerService?.updateTimerState(phase, action, dilationRemainingSeconds, actionRemainingSeconds, dilationPaused)
 
@@ -942,6 +1041,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     fun importSessions(uri: android.net.Uri): ImportResult {
         val result = storage.importSessionsFromUri(uri)
         sessions = storage.loadSessions()
+        tags = storage.loadTags()
+        customSizes = storage.loadCustomSizes()
         stats = recomputeStats()
         refreshWidgetAndReminder()
         return result
@@ -1069,7 +1170,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             completedPhases = completedPhases.toList(),
             currentPhaseIndex = currentPhaseIndex,
             stateType = stateType,
-            currentPhaseSize = phase.name,
+            currentPhaseSize = phase,
             sessionStartWallClock = sessionStartTime,
             saveWallClock = System.currentTimeMillis(),
             ttdElapsedMs = ttdElapsedMs,
@@ -1080,7 +1181,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             dilationPaused = dilationPaused,
             earlyFinishSecondsRemaining = earlyFinishSecondsRemaining,
             currentPhaseDepth = currentPhaseDepth,
-            sessionEndWallClock = if (sessionState is SessionState.DepthInput || sessionState is SessionState.TagNoteInput) sessionEndTime else 0L
+            sessionEndWallClock = if (sessionState is SessionState.DepthInput || sessionState is SessionState.TagNoteInput) sessionEndTime else 0L,
+            activePhases = activePhases
         ))
     }
 
@@ -1094,7 +1196,10 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         currentPhaseIndex = snapshot.currentPhaseIndex
         completedPhases.clear()
         completedPhases.addAll(snapshot.completedPhases)
-        activePhases = sessionConfig.getActivePhases()
+        // Gson leaves the list null for snapshots saved before it existed.
+        @Suppress("SENSELESS_COMPARISON")
+        activePhases = if (snapshot.activePhases != null) snapshot.activePhases
+                       else sessionConfig.getActivePhases(customSizes.map { it.id })
 
         val intent = Intent(getApplication(), TimerService::class.java).apply {
             putExtra("soundMode", notificationSettings.soundMode.name)

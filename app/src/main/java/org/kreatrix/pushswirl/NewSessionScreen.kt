@@ -31,6 +31,39 @@ fun NewSessionScreen(viewModel: SessionViewModel) {
     var addTagsNoteAtEnd by remember { mutableStateOf(viewModel.sessionConfig.addTagsNoteAtEnd) }
     var blindedTtdTimer by remember { mutableStateOf(viewModel.sessionConfig.blindedTtdTimer) }
     var selectedTab by remember { mutableStateOf(0) }
+    val customSizes = viewModel.customSizes
+    // Chosen duration per custom size id; a size not in the map yet starts from the last config.
+    val customDurations = remember { mutableStateMapOf<String, Int>() }
+    fun customDuration(sizeId: String): Int = customDurations[sizeId]
+        ?: resolvePhaseMinutes(viewModel.sessionConfig.getDuration(sizeId), custom.forSize(sizeId))
+
+    val hidden = viewModel.hiddenStandardSizes
+    fun visibleOrSkipped(size: PhaseSize, minutes: Int) = if (size.id in hidden) PHASE_SKIPPED else minutes
+
+    fun buildConfig() = SessionConfig(
+        visibleOrSkipped(PhaseSize.SMALL, small),
+        visibleOrSkipped(PhaseSize.MEDIUM, medium),
+        visibleOrSkipped(PhaseSize.LARGE, large),
+        visibleOrSkipped(PhaseSize.XL, xl),
+        actionTime, recordDepth, addTagsNoteAtEnd, blindedTtdTimer, pauseSeconds,
+        custom = customSizes.associate { it.id to customDuration(it.id) }
+            .filterValues { it != PHASE_SKIPPED }
+            .ifEmpty { null }
+    )
+
+    // Selectors of the sizes offered here, in phase order: visible standard sizes, then custom sizes.
+    val selectors: List<@Composable () -> Unit> = buildList {
+        fun standard(size: PhaseSize, minutes: Int, onSelect: (Int) -> Unit) {
+            if (size.id !in hidden) add { PhaseSelector(size.label, custom.forSize(size.id), minutes, onSelect) }
+        }
+        standard(PhaseSize.SMALL, small) { small = it }
+        standard(PhaseSize.MEDIUM, medium) { medium = it }
+        standard(PhaseSize.LARGE, large) { large = it }
+        standard(PhaseSize.XL, xl) { xl = it }
+        customSizes.forEach { size ->
+            add { PhaseSelector(size.name, custom.forSize(size.id), customDuration(size.id)) { customDurations[size.id] = it } }
+        }
+    }
 
     // A phase sitting on the custom slot follows the custom time when it is edited in Settings.
     LaunchedEffect(custom) {
@@ -38,6 +71,9 @@ fun NewSessionScreen(viewModel: SessionViewModel) {
         medium = resolvePhaseMinutes(medium, custom.medium)
         large = resolvePhaseMinutes(large, custom.large)
         xl = resolvePhaseMinutes(xl, custom.xl)
+        customDurations.keys.toList().forEach { id ->
+            customDurations[id] = resolvePhaseMinutes(customDurations.getValue(id), custom.forSize(id))
+        }
     }
 
     Scaffold(
@@ -87,7 +123,7 @@ fun NewSessionScreen(viewModel: SessionViewModel) {
                         Spacer(modifier = Modifier.weight(1f))
                         Button(
                             onClick = {
-                                viewModel.updateConfig(SessionConfig(small, medium, large, xl, actionTime, recordDepth, addTagsNoteAtEnd, blindedTtdTimer, pauseSeconds))
+                                viewModel.updateConfig(buildConfig())
                                 viewModel.startSession()
                             },
                             modifier = Modifier
@@ -117,19 +153,17 @@ fun NewSessionScreen(viewModel: SessionViewModel) {
                                 .padding(24.dp),
                             horizontalAlignment = Alignment.Start
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(24.dp)
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    PhaseSelector("Small", custom.small, small) { small = it }
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    PhaseSelector("Large", custom.large, large) { large = it }
-                                }
-                                Column(modifier = Modifier.weight(1f)) {
-                                    PhaseSelector("Medium", custom.medium, medium) { medium = it }
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    PhaseSelector("XL", custom.xl, xl) { xl = it }
+                            // Two-column grid, filled row by row in phase order.
+                            selectors.chunked(2).forEachIndexed { row, pair ->
+                                if (row > 0) Spacer(modifier = Modifier.height(12.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(24.dp)
+                                ) {
+                                    pair.forEach { selector ->
+                                        Column(modifier = Modifier.weight(1f)) { selector() }
+                                    }
+                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
                                 }
                             }
                         }
@@ -211,7 +245,7 @@ fun NewSessionScreen(viewModel: SessionViewModel) {
                 Column(modifier = Modifier.fillMaxSize()) {
                     Button(
                         onClick = {
-                            viewModel.updateConfig(SessionConfig(small, medium, large, xl, actionTime, recordDepth, addTagsNoteAtEnd, blindedTtdTimer, pauseSeconds))
+                            viewModel.updateConfig(buildConfig())
                             viewModel.startSession()
                         },
                         modifier = Modifier
@@ -246,13 +280,10 @@ fun NewSessionScreen(viewModel: SessionViewModel) {
                                 .verticalScroll(rememberScrollState()),
                             horizontalAlignment = Alignment.Start
                         ) {
-                            PhaseSelector("Small", custom.small, small) { small = it }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            PhaseSelector("Medium", custom.medium, medium) { medium = it }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            PhaseSelector("Large", custom.large, large) { large = it }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            PhaseSelector("XL", custom.xl, xl) { xl = it }
+                            selectors.forEachIndexed { i, selector ->
+                                if (i > 0) Spacer(modifier = Modifier.height(12.dp))
+                                selector()
+                            }
                         }
                         1 -> Column(
                             modifier = Modifier

@@ -31,7 +31,8 @@ class TimerService : Service() {
         const val ACTION_EARLY_EXIT = "org.kreatrix.pushswirl.EARLY_EXIT"
 
         var isRunning = false
-        var currentPhase: PhaseSize? = null
+        /** Display name of the running phase's size. */
+        var currentPhase: String? = null
         var currentAction: DilationAction? = null
         var remainingSeconds = 0
         var actionRemainingSeconds = 0
@@ -208,7 +209,7 @@ class TimerService : Service() {
             !isRunning -> "Timer stopped"
             mode == TimerMode.TTD -> ttdLabel?.let { "TTD timer: $it" } ?: "TTD timer"
             currentPhase != null && currentAction != null ->
-                "${currentPhase?.name} - ${currentAction?.name}: ${formatTime(actionRemainingSeconds)}"
+                "$currentPhase - ${currentAction?.name}: ${formatTime(actionRemainingSeconds)}"
             else -> "Timer running"
         }
         return if (isRunning && isPaused) "$body (paused)" else body
@@ -236,14 +237,14 @@ class TimerService : Service() {
      * separately, so a pause left over from the previous phase cannot linger here.
      */
     fun updateTimerState(
-        phase: PhaseSize?,
+        phaseLabel: String?,
         action: DilationAction?,
         remaining: Int,
         actionRemaining: Int,
         paused: Boolean
     ) {
         mode = TimerMode.DILATION
-        currentPhase = phase
+        currentPhase = phaseLabel
         currentAction = action
         remainingSeconds = remaining
         actionRemainingSeconds = actionRemaining
@@ -252,9 +253,9 @@ class TimerService : Service() {
     }
 
     /** Reflects the TTD timer; [elapsedLabel] is null while the TTD timer is blinded. */
-    fun updateTtdState(phase: PhaseSize?, elapsedLabel: String?, running: Boolean, canFinish: Boolean) {
+    fun updateTtdState(phaseLabel: String?, elapsedLabel: String?, running: Boolean, canFinish: Boolean) {
         mode = TimerMode.TTD
-        currentPhase = phase
+        currentPhase = phaseLabel
         currentAction = null
         ttdLabel = elapsedLabel
         ttdCanFinish = canFinish

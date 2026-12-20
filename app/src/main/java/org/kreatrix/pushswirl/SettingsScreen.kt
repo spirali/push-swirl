@@ -8,6 +8,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -38,7 +40,7 @@ import java.util.TimeZone
 @Composable
 fun SettingsScreen(viewModel: SessionViewModel) {
     val isWideScreen = LocalIsWideScreen.current
-    val sectionTitles = listOf("Progress", "Countdown", "Custom times", "Tags", "App", "Sounds")
+    val sectionTitles = listOf("Progress", "Countdown", "Sizes", "Custom times", "Tags", "App", "Sounds")
 
     // Seeded once, not keyed on the saved value: the fields save as you type, and re-deriving them
     // from the total would reformat them mid-edit (a cleared field snapping back to "0").
@@ -400,11 +402,13 @@ fun SettingsScreen(viewModel: SessionViewModel) {
                         }
                     }
 
-                    2 -> CustomTimesTabContent(viewModel)
+                    2 -> SizesTabContent(viewModel)
 
-                    3 -> TagsTabContent(viewModel)
+                    3 -> CustomTimesTabContent(viewModel)
 
-                    4 -> Column(
+                    4 -> TagsTabContent(viewModel)
+
+                    5 -> Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(24.dp)
@@ -511,7 +515,7 @@ fun SettingsScreen(viewModel: SessionViewModel) {
                             )
                         }
                     }
-                    5 -> SoundsTabContent(viewModel)
+                    6 -> SoundsTabContent(viewModel)
                 }
             }
 
@@ -687,12 +691,7 @@ private fun CustomTimesTabContent(viewModel: SessionViewModel) {
         )
         Spacer(modifier = Modifier.height(16.dp))
 
-        val phases = listOf(
-            PhaseSize.SMALL to "Small",
-            PhaseSize.MEDIUM to "Medium",
-            PhaseSize.LARGE to "Large",
-            PhaseSize.XL to "XL"
-        )
+        val phases = viewModel.allSizes.map { it.id to it.label }
         phases.forEach { (size, label) ->
             var text by remember(size) {
                 mutableStateOf(viewModel.customPhaseTimes.forSize(size).toString())
@@ -722,6 +721,261 @@ private fun CustomTimesTabContent(viewModel: SessionViewModel) {
         }
     }
 }
+
+/**
+ * Settings → Sizes: the fixed standard sizes (which can only be shown/hidden), then the user's custom sizes, which
+ * can be added, renamed, recolored, reordered (= phase order) and removed while unused.
+ */
+@Composable
+private fun SizesTabContent(viewModel: SessionViewModel) {
+    var showDialog by remember { mutableStateOf(false) }
+    var editingSize by remember { mutableStateOf<CustomSize?>(null) }
+    var pendingDelete by remember { mutableStateOf<CustomSize?>(null) }
+    var blockedDelete by remember { mutableStateOf<Pair<CustomSize, Int>?>(null) }
+    val secondary = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+
+    @Composable
+    fun Swatch(argb: Long) {
+        Box(modifier = Modifier.size(16.dp).background(Color(argb)))
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
+        Text(
+            text = "Standard sizes",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        Text(
+            "Hidden sizes are not offered in New Session.",
+            fontSize = 13.sp,
+            color = secondary,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        PhaseSize.entries.forEach { size ->
+            val visible = size.id !in viewModel.hiddenStandardSizes
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Swatch(size.colorArgb)
+                Text(
+                    size.label,
+                    fontSize = 16.sp,
+                    color = if (visible) Color.Unspecified else secondary,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = visible,
+                    onCheckedChange = { viewModel.setStandardSizeHidden(size, !it) }
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+        HorizontalDivider()
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Text(
+            text = "Custom sizes",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(bottom = 4.dp)
+        )
+        Text(
+            "Custom sizes run after XL, in the order listed here.",
+            fontSize = 13.sp,
+            color = secondary,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+
+        val sizes = viewModel.customSizes
+        sizes.forEachIndexed { index, size ->
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Swatch(size.color.argb)
+                    Text(size.name, fontSize = 16.sp)
+                }
+                IconButton(
+                    onClick = { viewModel.moveCustomSize(size.id, -1) },
+                    enabled = index > 0
+                ) {
+                    Icon(Icons.Filled.KeyboardArrowUp, contentDescription = "Move up")
+                }
+                IconButton(
+                    onClick = { viewModel.moveCustomSize(size.id, 1) },
+                    enabled = index < sizes.lastIndex
+                ) {
+                    Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Move down")
+                }
+                TextButton(onClick = {
+                    editingSize = size
+                    showDialog = true
+                }) {
+                    Text("Edit")
+                }
+                TextButton(onClick = {
+                    val uses = viewModel.sessionCountUsingSize(size.id)
+                    if (uses > 0) blockedDelete = size to uses else pendingDelete = size
+                }) {
+                    Text("Remove", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                editingSize = null
+                showDialog = true
+            },
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Add size")
+        }
+    }
+
+    if (showDialog) {
+        SizeDialog(
+            initial = editingSize,
+            isNameTaken = { name -> viewModel.isSizeNameTaken(name, editingSize?.id) },
+            onDismiss = { showDialog = false },
+            onSave = { size ->
+                if (editingSize == null) viewModel.addCustomSize(size)
+                else viewModel.updateCustomSize(size)
+                showDialog = false
+            }
+        )
+    }
+
+    pendingDelete?.let { size ->
+        AlertDialog(
+            onDismissRequest = { pendingDelete = null },
+            title = { Text("Remove size") },
+            text = { Text("Remove \"${size.name}\"?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    // Re-checked here: a session may have been recorded since the dialog opened.
+                    if (!viewModel.removeCustomSize(size.id)) {
+                        blockedDelete = size to viewModel.sessionCountUsingSize(size.id)
+                    }
+                    pendingDelete = null
+                }) { Text("Remove", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDelete = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    blockedDelete?.let { (size, uses) ->
+        AlertDialog(
+            onDismissRequest = { blockedDelete = null },
+            title = { Text("Size in use") },
+            text = {
+                Text(
+                    if (uses > 0) {
+                        "\"${size.name}\" is used in $uses session${if (uses == 1) "" else "s"}, so it " +
+                            "can't be removed. Delete those sessions first, or keep the size."
+                    } else {
+                        "\"${size.name}\" is part of the running session, so it can't be removed now."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { blockedDelete = null }) { Text("OK") }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SizeDialog(
+    initial: CustomSize?,
+    isNameTaken: (String) -> Boolean,
+    onDismiss: () -> Unit,
+    onSave: (CustomSize) -> Unit
+) {
+    var name by remember(initial) { mutableStateOf(initial?.name ?: "") }
+    var color by remember(initial) { mutableStateOf(initial?.color ?: SizeColor.entries.first()) }
+    val taken = name.isNotBlank() && isNameTaken(name)
+    val canSave = name.isNotBlank() && !taken
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (initial == null) "Add size" else "Edit size") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it.take(MAX_SIZE_NAME_LENGTH) },
+                    label = { Text("Name") },
+                    singleLine = true,
+                    isError = taken,
+                    supportingText = if (taken) {
+                        { Text("A size with this name already exists") }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text("Color in statistics", fontSize = 13.sp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    SizeColor.entries.forEach { sizeColor ->
+                        val isSelected = color == sizeColor
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .background(Color(sizeColor.argb))
+                                .border(
+                                    width = if (isSelected) 3.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.onSurface
+                                            else MaterialTheme.colorScheme.outline
+                                )
+                                .clickable { color = sizeColor }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    if (canSave) {
+                        onSave(
+                            if (initial == null) CustomSize(name = name.trim(), color = color)
+                            else initial.copy(name = name.trim(), color = color)
+                        )
+                    }
+                },
+                enabled = canSave
+            ) { Text("Save") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+/** Keeps a custom size's name short enough for chips, chart legends and the session heading. */
+private const val MAX_SIZE_NAME_LENGTH = 20
 
 @Composable
 private fun TagsTabContent(viewModel: SessionViewModel) {

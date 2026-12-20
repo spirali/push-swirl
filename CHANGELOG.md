@@ -2,6 +2,8 @@
 
 ## v1.19
 
+* Custom sizes: define your own phase sizes next to Small/Medium/Large/XL (Settings -> Sizes)
+* Standard sizes can be hidden in Settings -> Sizes; hidden sizes are not offered in New Session
 * Fixed: sound on/off settings were not saved and reset after restarting the app
 
 ## v1.18
