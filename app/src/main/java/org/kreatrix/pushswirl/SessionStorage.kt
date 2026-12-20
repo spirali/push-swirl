@@ -830,16 +830,20 @@ internal fun mergeCustomSizes(local: List<CustomSize>, exportData: ExportData): 
  * [day0Date] is nullable for backward compatibility —
  * older exports that lack this field will deserialize it as null.
  */
+@Persisted
 data class MilestoneExport(
     val date: String,
     val comment: String = ""
 )
 
+@Persisted
 data class TagExport(val id: String, val name: String, val color: String)
 
 /** A custom size definition; fields nullable because Gson may leave them null on bad input. */
+@Persisted
 data class SizeExport(val id: String?, val name: String?, val color: String?)
 
+@Persisted
 data class ExportData(
     val exportDate: String,
     val appVersion: String,
@@ -853,6 +857,7 @@ data class ExportData(
 /**
  * Session with human-readable timestamp for export
  */
+@Persisted
 data class SessionExport(
     val id: String,
     val phases: List<PhaseData>,

@@ -1,3 +1,5 @@
+import com.android.build.api.artifact.SingleArtifact
+import com.android.build.api.variant.HostTestBuilder
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -26,7 +28,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // R8: shrinking, optimization and obfuscation (Google Play requirement).
+            // Keep rules for Gson-persisted data: proguard-rules.pro, checked by R8KeepRulesTest.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
@@ -48,6 +53,29 @@ android {
 
 base {
     archivesName = "push_swirl-v${android.defaultConfig.versionName}"
+}
+
+// The release unit tests also check the release build's R8 output (R8KeepRulesTest): the mapping
+// file, and seeds.txt, R8's list of what the keep rules matched (no public artifact; AGP writes it
+// next to the bundled mapping).
+androidComponents {
+    // AGP creates unit-test tasks for the debug build type only; testReleaseUnitTest is needed for this.
+    beforeVariants(selector().withBuildType("release")) { variant ->
+        variant.hostTests[HostTestBuilder.UNIT_TEST_TYPE]?.enable = true
+    }
+    onVariants(selector().withBuildType("release")) { variant ->
+        val mapping = variant.artifacts.get(SingleArtifact.OBFUSCATION_MAPPING_FILE)
+        val seeds = layout.buildDirectory.file("outputs/mapping/${variant.name}/seeds.txt")
+        tasks.withType<Test>().matching { it.name == "testReleaseUnitTest" }.configureEach {
+            inputs.file(mapping) // also makes the tests run after R8
+            jvmArgumentProviders.add(CommandLineArgumentProvider {
+                listOf(
+                    "-Dr8.mapping=${mapping.get().asFile.absolutePath}",
+                    "-Dr8.seeds=${seeds.get().asFile.absolutePath}"
+                )
+            })
+        }
+    }
 }
 
 kotlin {

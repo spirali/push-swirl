@@ -12,6 +12,7 @@
 * Fixed: possible battery drain from a wake lock that was never released
 * Fixed: damaged session data no longer crashes the app on start
 * Import: unreadable entries are skipped and listed in the result, instead of failing the whole import
+* Release build is now optimized with R8 (Google Play requirement): much smaller app
 
 ## v1.18
 

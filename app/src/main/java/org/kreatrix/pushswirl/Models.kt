@@ -38,8 +38,10 @@ enum class DepthUnit(val label: String, val unitName: String, val decimals: Int,
     }
 }
 
+@Persisted
 enum class TagColor { RED, ORANGE, GREEN, BLUE }
 
+@Persisted
 @Parcelize
 data class Tag(
     val id: String = UUID.randomUUID().toString(),
@@ -70,6 +72,7 @@ enum class PhaseSize(val label: String, val colorArgb: Long) {
  * Preset colors for custom sizes in statistics. Chosen to stay distinct from the standard size
  * colors above and readable on both light and dark chart backgrounds.
  */
+@Persisted
 enum class SizeColor(val argb: Long) {
     RED(0xFFEF5350),
     PINK(0xFFEC407A),
@@ -88,6 +91,7 @@ enum class SizeColor(val argb: Long) {
  * it keep matching after a rename and across export/import between devices. Custom sizes run
  * after the standard ones, in the order of the stored list.
  */
+@Persisted
 data class CustomSize(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -151,6 +155,7 @@ enum class DilationAction {
     PUSH, SWIRL
 }
 
+@Persisted
 @Parcelize
 data class SessionConfig(
     // Phase durations in minutes; PHASE_SKIPPED (0) means the phase is not part of the session.
@@ -189,6 +194,7 @@ data class SessionConfig(
     }
 }
 
+@Persisted
 @Parcelize
 data class PhaseData(
     // Size id: a PhaseSize name ("SMALL", ...) or a CustomSize UUID
@@ -219,6 +225,7 @@ data class PhaseData(
         }
 }
 
+@Persisted
 @Parcelize
 data class Session(
     val id: String = UUID.randomUUID().toString(),
@@ -241,6 +248,7 @@ data class SessionStats(
 )
 
 
+@Persisted
 data class Milestone(
     val date: Long,
     val comment: String = ""
@@ -270,6 +278,7 @@ data class NotificationSettings(
     val vibrationEnabled: Boolean get() = vibrationMode != VibrationMode.OFF
 }
 
+@Persisted
 data class ActiveSessionSnapshot(
     val sessionId: String,
     val sessionConfig: SessionConfig,
