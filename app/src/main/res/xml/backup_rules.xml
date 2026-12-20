@@ -1,13 +1,16 @@
-<?xml version="1.0" encoding="utf-8"?><!--
-   Sample backup rules file; uncomment and customize as necessary.
-   See https://developer.android.com/guide/topics/data/autobackup
-   for details.
-   Note: This file is ignored for devices older than API 31
-   See https://developer.android.com/about/versions/12/backup-restore
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    Backup rules for Android 11 (API 30) and older; Android 12+ uses data_extraction_rules.xml.
+    Keep the two in step: see that file for what is included and left out, and why.
+
+    requireFlags (honored from Android 9) limits cloud backup to end-to-end encrypted backups.
+    Each file is listed once per condition so that a device-to-device transfer, which does not
+    report client-side encryption, still includes it. Android 8 has no requireFlags, so there
+    these files go into every backup.
 -->
 <full-backup-content>
-    <!--
-   <include domain="sharedpref" path="."/>
-   <exclude domain="sharedpref" path="device.xml"/>
--->
+    <include domain="sharedpref" path="pushswirl_prefs.xml" requireFlags="clientSideEncryption" />
+    <include domain="sharedpref" path="pushswirl_prefs.xml" requireFlags="deviceToDeviceTransfer" />
+    <include domain="file" path="sessions.json" requireFlags="clientSideEncryption" />
+    <include domain="file" path="sessions.json" requireFlags="deviceToDeviceTransfer" />
 </full-backup-content>

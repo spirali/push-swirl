@@ -2,6 +2,7 @@ package org.kreatrix.pushswirl
 
 import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
@@ -29,6 +30,11 @@ val LocalIsWideScreen = staticCompositionLocalOf { false }
 val LocalIsInPip = staticCompositionLocalOf { false }
 
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        /** Settings section title to open on launch, e.g. from a notification. */
+        const val EXTRA_SETTINGS_SECTION = "org.kreatrix.pushswirl.SETTINGS_SECTION"
+    }
 
     // Held by SessionScope, not this Activity, so a running session outlives the Activity.
     private val viewModel: SessionViewModel by lazy {
@@ -67,6 +73,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null && !session.isSessionActive) {
             session.navigateTo(AppScreen.Home)
         }
+        if (savedInstanceState == null) openFromIntent(intent)
 
         // Android 12+ enters PiP by itself when leaving the app, but only if the params say so,
         // so keep them in step with whether there is a session worth keeping on screen.
@@ -80,6 +87,16 @@ class MainActivity : ComponentActivity() {
         setContent {
             PushSwirlApp(viewModel, isInPip)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        openFromIntent(intent)
+    }
+
+    private fun openFromIntent(intent: Intent?) {
+        intent?.getStringExtra(EXTRA_SETTINGS_SECTION)?.let { viewModel.openSettingsSection(it) }
     }
 
     private fun pipSupported() =

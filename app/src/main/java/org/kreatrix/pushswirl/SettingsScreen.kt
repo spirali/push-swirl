@@ -14,6 +14,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -36,11 +39,23 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
+/** Title of Settings → Backup; also how other screens and notifications ask to open it. */
+const val SETTINGS_SECTION_BACKUP = "Backup"
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(viewModel: SessionViewModel) {
     val isWideScreen = LocalIsWideScreen.current
-    val sectionTitles = listOf("Progress", "Countdown", "Sizes", "Custom times", "Tags", "App", "Sounds")
+    // Planning first, then setting up a session, what happens during it and after it, then the
+    // app as a whole and its data. Sections are dispatched by title, so this list alone sets the order.
+    val sectionTitles = listOf(
+        "Progress", "Countdown",
+        "Sizes", "Custom times",
+        "Sounds",
+        "Tags",
+        "App",
+        SETTINGS_SECTION_BACKUP
+    )
 
     // Seeded once, not keyed on the saved value: the fields save as you type, and re-deriving them
     // from the total would reformat them mid-edit (a cleared field snapping back to "0").
@@ -50,6 +65,13 @@ fun SettingsScreen(viewModel: SessionViewModel) {
     var minutesText by remember { mutableStateOf((intervalMinutesTotal % 60).toString()) }
     // null = show the section list (phone only); wide screens always render a section.
     var selectedTab by remember { mutableStateOf<Int?>(null) }
+
+    // Opened at a given section from outside (e.g. the export failure notification).
+    LaunchedEffect(viewModel.pendingSettingsSection) {
+        val wanted = viewModel.pendingSettingsSection ?: return@LaunchedEffect
+        sectionTitles.indexOf(wanted).takeIf { it >= 0 }?.let { selectedTab = it }
+        viewModel.pendingSettingsSection = null
+    }
 
     // On phones a Back returns from an open section to the list before leaving Settings.
     val sectionOpen = !isWideScreen && selectedTab != null
@@ -98,8 +120,8 @@ fun SettingsScreen(viewModel: SessionViewModel) {
         ) {
             @Composable
             fun TabContent(section: Int) {
-                when (section) {
-                    0 -> Column(
+                when (sectionTitles[section]) {
+                    "Progress" -> Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(24.dp)
@@ -289,7 +311,7 @@ fun SettingsScreen(viewModel: SessionViewModel) {
                         }
                     }
 
-                    1 -> Column(
+                    "Countdown" -> Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(24.dp)
@@ -402,13 +424,13 @@ fun SettingsScreen(viewModel: SessionViewModel) {
                         }
                     }
 
-                    2 -> SizesTabContent(viewModel)
+                    "Sizes" -> SizesTabContent(viewModel)
 
-                    3 -> CustomTimesTabContent(viewModel)
+                    "Custom times" -> CustomTimesTabContent(viewModel)
 
-                    4 -> TagsTabContent(viewModel)
+                    "Tags" -> TagsTabContent(viewModel)
 
-                    5 -> Column(
+                    "App" -> Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(24.dp)
@@ -515,22 +537,36 @@ fun SettingsScreen(viewModel: SessionViewModel) {
                             )
                         }
                     }
-                    6 -> SoundsTabContent(viewModel)
+                    "Sounds" -> SoundsTabContent(viewModel)
+                    SETTINGS_SECTION_BACKUP -> BackupTabContent()
                 }
             }
 
             if (isWideScreen) {
+                // In landscape on a phone the sections do not all fit: the list scrolls, fades at
+                // an edge with more beyond it, and brings the selected section into view.
+                val railState = rememberLazyListState()
+                val selected = selectedTab ?: 0
+                LaunchedEffect(selected) {
+                    val info = railState.layoutInfo
+                    val item = info.visibleItemsInfo.firstOrNull { it.index == selected }
+                    val fullyVisible = item != null && item.offset >= info.viewportStartOffset &&
+                        item.offset + item.size <= info.viewportEndOffset
+                    if (!fullyVisible) railState.animateScrollToItem(selected)
+                }
                 Row(modifier = Modifier.fillMaxSize()) {
-                    Column(
+                    LazyColumn(
+                        state = railState,
+                        contentPadding = PaddingValues(vertical = 8.dp),
                         modifier = Modifier
                             .width(180.dp)
                             .fillMaxHeight()
-                            .padding(vertical = 8.dp)
+                            .scrollFadeEdges({ railState.canScrollBackward }, { railState.canScrollForward })
                     ) {
-                        sectionTitles.forEachIndexed { i, title ->
+                        itemsIndexed(sectionTitles) { i, title ->
                             NavigationDrawerItem(
                                 label = { Text(title) },
-                                selected = (selectedTab ?: 0) == i,
+                                selected = selected == i,
                                 onClick = { selectedTab = i },
                                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                             )
@@ -549,10 +585,12 @@ fun SettingsScreen(viewModel: SessionViewModel) {
             } else {
                 val openSection = selectedTab
                 if (openSection == null) {
+                    val listScroll = rememberScrollState()
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
+                            .scrollFadeEdges({ listScroll.canScrollBackward }, { listScroll.canScrollForward })
+                            .verticalScroll(listScroll)
                     ) {
                         sectionTitles.forEachIndexed { i, title ->
                             ListItem(
@@ -571,6 +609,123 @@ fun SettingsScreen(viewModel: SessionViewModel) {
                     TabContent(openSection)
                 }
             }
+        }
+    }
+}
+
+/**
+ * Settings → Backup: automatic export of the regular export file into a folder the user picks.
+ * State lives in [AutoExport], not the ViewModel: exports also run from its alarm with no UI.
+ */
+@Composable
+private fun BackupTabContent() {
+    val context = LocalContext.current
+    val status by AutoExport.status.collectAsState()
+    val dateFormat = remember { SimpleDateFormat("MMM d, yyyy HH:mm", Locale.getDefault()) }
+    val muted = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
+
+    val folderPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (e: SecurityException) {
+            // Without a lasting grant, exports would fail after a restart; the status will say so.
+        }
+        AutoExport.setFolder(context, uri)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(24.dp)
+            .verticalScroll(rememberScrollState())
+    ) {
+        Text(
+            text = "Automatic export",
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(bottom = 8.dp)
+        )
+        Text(
+            "Saves an export file to a folder you choose. Pick a folder that Google Drive, " +
+                "Nextcloud or a similar app syncs to keep a copy off this phone.",
+            fontSize = 13.sp,
+            color = muted
+        )
+
+        Spacer(modifier = Modifier.height(16.dp))
+        Text("Folder", fontSize = 16.sp)
+        Text(
+            if (status.enabled) status.folderName ?: "Chosen folder" else "Off: no folder chosen",
+            fontSize = 14.sp,
+            color = if (status.enabled) MaterialTheme.colorScheme.primary else muted
+        )
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { folderPicker.launch(null) }) {
+                Text(if (status.enabled) "Change folder" else "Choose folder")
+            }
+            if (status.enabled) {
+                OutlinedButton(onClick = { AutoExport.disable(context) }) { Text("Turn off") }
+            }
+        }
+
+        if (status.enabled) {
+            Spacer(modifier = Modifier.height(24.dp))
+            Text("How often", fontSize = 16.sp)
+            Text(
+                "Only when something changed since the last export, and never during a session.",
+                fontSize = 13.sp,
+                color = muted
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            AutoExportInterval.entries.forEach { interval ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { AutoExport.setInterval(context, interval) },
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RadioButton(
+                        selected = status.interval == interval,
+                        onClick = { AutoExport.setInterval(context, interval) }
+                    )
+                    Text(interval.label, fontSize = 15.sp)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+            Text("Status", fontSize = 16.sp)
+            Text(
+                when {
+                    status.running -> "Exporting…"
+                    status.lastSuccess != null -> "Last export: ${dateFormat.format(Date(status.lastSuccess!!))}"
+                    else -> "Not exported yet"
+                },
+                fontSize = 14.sp
+            )
+            status.lastError?.let {
+                Text("Last attempt failed: $it", fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+            }
+            if (status.pending && !status.running) {
+                Text("Changes not exported yet", fontSize = 13.sp, color = muted)
+            }
+            Text(
+                "Keeps the ${AutoExport.KEEP_FILES} newest files; older ones are deleted. " +
+                    "Restore one with Import / Export → Import.",
+                fontSize = 13.sp,
+                color = muted
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = { AutoExport.exportNow(context) },
+                enabled = !status.running
+            ) { Text("Export now") }
         }
     }
 }

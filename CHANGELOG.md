@@ -4,6 +4,8 @@
 
 * Custom sizes: define your own phase sizes next to Small/Medium/Large/XL (Settings -> Sizes)
 * Standard sizes can be hidden in Settings -> Sizes; hidden sizes are not offered in New Session
+* Android backup: sessions and settings go to Google backup when enabled but only when it is end-to-end encrypted
+* Automatic export to a folder of your choice: after every change, daily, every 3 days or weekly (Settings -> Backup)
 * Fixed: sound on/off settings were not saved and reset after restarting the app
 * Fixed: session timer stopped when the app was swiped away from recents
 * "Session interrupted" notification when the system closes the app mid-session

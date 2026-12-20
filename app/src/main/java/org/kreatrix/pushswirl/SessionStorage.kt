@@ -30,6 +30,9 @@ class SessionStorage(private val context: Context) {
         private const val TAG = "SessionStorage"
         private const val SESSIONS_FILE = "sessions.json"
         private const val LEGACY_SESSIONS_KEY = "sessions"
+        /** Prefs file of the active-session snapshot; excluded from backup (see res/xml/data_extraction_rules.xml). */
+        private const val SNAPSHOT_PREFS = "pushswirl_active_session"
+        private const val SNAPSHOT_KEY = "active_session_snapshot"
         /** One lock for every SessionStorage instance: the ViewModel, widget and reminder share the file. */
         private val sessionsLock = Any()
     }
@@ -70,6 +73,7 @@ class SessionStorage(private val context: Context) {
     fun saveSessions(sessions: List<Session>) = synchronized(sessionsLock) {
         migrateLegacySessions()
         writeSessionsFile(gson.toJson(sessions))
+        AutoExport.markChanged(context)
     }
 
     /**
@@ -263,6 +267,7 @@ class SessionStorage(private val context: Context) {
     /** User-defined sizes, in phase order. */
     fun saveCustomSizes(sizes: List<CustomSize>) {
         prefs.edit().putString("custom_sizes", gson.toJson(sizes)).apply()
+        AutoExport.markChanged(context)
     }
 
     @Suppress("SENSELESS_COMPARISON")
@@ -276,12 +281,21 @@ class SessionStorage(private val context: Context) {
         } catch (e: Exception) { emptyList() }
     }
 
+    // ============================================================================
+    // ACTIVE-SESSION SNAPSHOT - its own prefs file, so backup rules can leave it out: restoring
+    // a backup must never offer to resume a session that was running on another device or weeks ago.
+    // ============================================================================
+
+    private val snapshotPrefs = context.getSharedPreferences(SNAPSHOT_PREFS, Context.MODE_PRIVATE)
+
     fun saveActiveSessionSnapshot(snapshot: ActiveSessionSnapshot) {
-        prefs.edit().putString("active_session_snapshot", gson.toJson(snapshot)).apply()
+        snapshotPrefs.edit().putString(SNAPSHOT_KEY, gson.toJson(snapshot)).apply()
+        dropLegacySnapshot()
     }
 
     fun loadActiveSessionSnapshot(): ActiveSessionSnapshot? {
-        val json = prefs.getString("active_session_snapshot", null) ?: return null
+        migrateLegacySnapshot()
+        val json = snapshotPrefs.getString(SNAPSHOT_KEY, null) ?: return null
         return try {
             gson.fromJson(json, ActiveSessionSnapshot::class.java)
         } catch (e: Exception) {
@@ -290,7 +304,19 @@ class SessionStorage(private val context: Context) {
     }
 
     fun clearActiveSessionSnapshot() {
-        prefs.edit().remove("active_session_snapshot").apply()
+        snapshotPrefs.edit().remove(SNAPSHOT_KEY).apply()
+        dropLegacySnapshot()
+    }
+
+    /** Versions up to 1.18 kept the snapshot in the main prefs; moves an interrupted one over. */
+    private fun migrateLegacySnapshot() {
+        val legacy = prefs.getString(SNAPSHOT_KEY, null) ?: return
+        if (!snapshotPrefs.contains(SNAPSHOT_KEY)) snapshotPrefs.edit().putString(SNAPSHOT_KEY, legacy).apply()
+        dropLegacySnapshot()
+    }
+
+    private fun dropLegacySnapshot() {
+        if (prefs.contains(SNAPSHOT_KEY)) prefs.edit().remove(SNAPSHOT_KEY).apply()
     }
 
     fun saveThemeMode(mode: ThemeMode) {
@@ -346,6 +372,7 @@ class SessionStorage(private val context: Context) {
 
     fun saveMilestones(milestones: List<Milestone>) {
         prefs.edit().putString("milestones", gson.toJson(milestones)).apply()
+        AutoExport.markChanged(context)
     }
 
     fun loadMilestones(): List<Milestone> {
@@ -364,6 +391,7 @@ class SessionStorage(private val context: Context) {
         } else {
             prefs.edit().remove("day0_date").apply()
         }
+        AutoExport.markChanged(context)
     }
 
     fun loadDay0Date(): Long? {
@@ -373,6 +401,7 @@ class SessionStorage(private val context: Context) {
 
     fun saveTags(tags: List<Tag>) {
         prefs.edit().putString("tags", gson.toJson(tags)).apply()
+        AutoExport.markChanged(context)
     }
 
     fun loadTags(): List<Tag> {
@@ -865,7 +894,9 @@ private fun parseIsoDate(value: String?): Long? =
  * the whole import. Returns null when the text is not an export at all (not a JSON object, or
  * no sessions list). A session is unreadable without an id, phases with a size, or a valid date.
  */
-@Suppress("SENSELESS_COMPARISON")
+// Gson ignores Kotlin nullability: "non-null" fields of a bad entry can still be null, so the
+// null checks and elvis defaults below are needed even where the compiler calls them useless.
+@Suppress("SENSELESS_COMPARISON", "USELESS_ELVIS")
 internal fun readExport(json: String): ReadExport? {
     val root = try { JsonParser.parseString(json) } catch (e: JsonParseException) { return null }
     if (!root.isJsonObject) return null

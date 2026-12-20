@@ -29,7 +29,7 @@ class TimerService : Service() {
         const val ACTION_TOGGLE_PAUSE = "org.kreatrix.pushswirl.TOGGLE_PAUSE"
         const val ACTION_DEPTH_REACHED = "org.kreatrix.pushswirl.DEPTH_REACHED"
         const val ACTION_EARLY_EXIT = "org.kreatrix.pushswirl.EARLY_EXIT"
-        private const val INTERRUPTED_NOTIFICATION_ID = 2
+        private const val INTERRUPTED_NOTIFICATION_ID = 3 // 2 is the session reminder
         /** The wake lock lapses this long after the session's last update... */
         private const val WAKE_LOCK_TIMEOUT_MS = 10 * 60 * 1000L
         /** ...and is renewed at most this often, as updates arrive several times a second. */

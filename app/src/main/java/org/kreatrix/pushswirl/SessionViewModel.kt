@@ -301,6 +301,8 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         pendingResume = storage.loadActiveSessionSnapshot()
+        AutoExport.init(application)
+        AutoExport.runIfDue(application)
     }
 
     // ============================================================================
@@ -365,6 +367,16 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
 
     fun navigateTo(screen: AppScreen) {
         currentScreen = screen
+    }
+
+    /** Settings section (by title) to show when Settings next composes; consumed by SettingsScreen. */
+    var pendingSettingsSection by mutableStateOf<String?>(null)
+
+    /** Opens Settings at section [title], unless a session is running (that screen stays put). */
+    fun openSettingsSection(title: String) {
+        if (isSessionActive) return
+        pendingSettingsSection = title
+        currentScreen = AppScreen.Settings
     }
 
     fun updateConfig(config: SessionConfig) {
@@ -435,6 +447,12 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     private fun refreshWidgetAndReminder() {
         SessionWidget.refresh(getApplication())
         SessionReminder.reschedule(getApplication())
+        AutoExport.runIfDue(getApplication())
+    }
+
+    /** After a change to exported data that does not move the widget or reminder (tags, milestones, sizes). */
+    private fun exportIfDue() {
+        AutoExport.runIfDue(getApplication())
     }
 
     /** Sets the custom (rightmost) duration offered for size [sizeId]; clamped to 1..99 minutes. */
@@ -486,11 +504,13 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
     fun addCustomSize(size: CustomSize) {
         customSizes = customSizes + size
         storage.saveCustomSizes(customSizes)
+        exportIfDue()
     }
 
     fun updateCustomSize(updated: CustomSize) {
         customSizes = customSizes.map { if (it.id == updated.id) updated else it }
         storage.saveCustomSizes(customSizes)
+        exportIfDue()
     }
 
     /** Moves a custom size one step earlier ([delta] = -1) or later (+1) in the phase order. */
@@ -500,6 +520,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         if (from < 0 || to !in customSizes.indices) return
         customSizes = customSizes.toMutableList().apply { add(to, removeAt(from)) }
         storage.saveCustomSizes(customSizes)
+        exportIfDue()
     }
 
     /**
@@ -510,6 +531,7 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         if (isSizeInActiveSession(sizeId) || sessionCountUsingSize(sizeId) > 0) return false
         customSizes = customSizes.filter { it.id != sizeId }
         storage.saveCustomSizes(customSizes)
+        exportIfDue()
         if (sizeId in customPhaseTimes.custom) {
             customPhaseTimes = customPhaseTimes.copy(custom = customPhaseTimes.custom - sizeId)
             storage.saveCustomPhaseTimes(customPhaseTimes)
@@ -535,23 +557,27 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
         val updated = (milestones + milestone).sortedBy { it.date }
         milestones = updated
         storage.saveMilestones(updated)
+        exportIfDue()
     }
 
     fun removeMilestone(milestone: Milestone) {
         val updated = milestones - milestone
         milestones = updated
         storage.saveMilestones(updated)
+        exportIfDue()
     }
 
     fun updateMilestoneComment(milestone: Milestone, newComment: String) {
         val updated = milestones.map { if (it == milestone) it.copy(comment = newComment) else it }
         milestones = updated
         storage.saveMilestones(updated)
+        exportIfDue()
     }
 
     fun addTag(tag: Tag) {
         tags = tags + tag
         storage.saveTags(tags)
+        exportIfDue()
     }
 
     fun removeTag(tag: Tag) {
@@ -566,11 +592,13 @@ class SessionViewModel(application: Application) : AndroidViewModel(application)
             sessions = storage.loadSessions()
             stats = recomputeStats()
         }
+        exportIfDue()
     }
 
     fun updateTag(updated: Tag) {
         tags = tags.map { if (it.id == updated.id) updated else it }
         storage.saveTags(tags)
+        exportIfDue()
     }
 
     // ============================================================================
